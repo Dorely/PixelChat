@@ -40,6 +40,7 @@ if (!runtime || sha256(runtime) !== pinned.hash) {
   await writeFile(runtimePath, runtime);
 }
 const skillOutput = join(root, 'out/skill');
+await rm(skillOutput, { recursive: true, force: true });
 await mkdir(join(skillOutput, 'references'), { recursive: true });
 // The runtime manifest is also the packaging/install/hash manifest; no second file list.
 const guidanceBundle = await build({ entryPoints: ['src/shared/guidance.ts'], bundle: true, platform: 'node', format: 'esm', write: false, plugins: [rawPlugin] });

@@ -69,7 +69,7 @@ export interface ReviewSummary {
  * item is a separate entry, added on purpose, that starts unreviewed.
  */
 export interface ReviewEntry {
-  revisionId: string; itemId: string; role: EntryRole; position: number; decision: Decision; decidedAt: string | null; decidedBy: Origin | null;
+  revisionId: string; itemId: string; role: EntryRole; position: number; note: string; decision: Decision; decidedAt: string | null; decidedBy: Origin | null;
   revision: RevisionMeta; newerVersions: number; openNotes: number; item: ItemSummary;
 }
 export interface Review extends ReviewSummary { entries: ReviewEntry[]; notes: NoteThread[] }

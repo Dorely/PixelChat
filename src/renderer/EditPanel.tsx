@@ -31,7 +31,7 @@ function notesText(item: Item) {
   const marked = markedThreads(item.notes)
   const lines = item.notes.filter(thread => !thread.resolvedAt).map(thread => {
     const number = marked.indexOf(thread) + 1
-    return `- ${thread.frame === null ? '' : `Frame ${thread.frame + 1} · `}${number ? `Pin ${number} at ${pinLabel(markRegion(thread))}: ` : ''}${thread.body}`
+    return `- ${thread.frame === null ? '' : `Frame ${thread.frame + 1} · `}${number ? `Pin ${number} at ${pinLabel(markRegion(thread))}: ` : ''}${thread.body || 'Marked drawing'}`
   })
   return lines.length ? `Address these review notes:\n${lines.join('\n')}` : ''
 }

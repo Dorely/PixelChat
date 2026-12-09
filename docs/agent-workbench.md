@@ -1,10 +1,12 @@
 # Agent workbench
 
 PixelChat ships a Windows and Linux x64 console command and stdio MCP server for Codex, Claude Code,
-and other harnesses. Both drive the desktop app's library, reviews, notes, image jobs, and
-exports through the same operation registry as the UI, with origin `agent`. They need no
-separate Node installation, credentials, daemon, or remote service. The desktop starts on
-demand and stays open when clients disconnect.
+and other harnesses. Both drive the desktop app's library, reviews, notes, and exports
+through the same operation registry as the UI, with origin `agent` (excluding in-app image
+generation and job operations: `generate_images`, `edit_image`, `jobs_get`, `job_cancel`).
+External agents generate and edit art with their own tools and import results into PixelChat
+for review. They need no separate Node installation, credentials, daemon, or remote service.
+The desktop starts on demand and stays open when clients disconnect.
 
 ## Install
 
@@ -41,9 +43,11 @@ skill files or a different `pixelchat` MCP entry fail before writing unless `--f
 which backs the originals up beside them. Uninstall removes only installed files and the
 server entry; backups remain. `--directory` installs the skill under a custom parent.
 
-The skill (`resources/skill`) holds the workflow, library/export, and image-editing
-references. Its `guidance.json` records the reference hash; the `guidance` operation
-returns the app's current hash so an agent can tell when its installed copy is stale.
+The skill (`resources/skill`) holds the workflow and library/export references. Its
+`guidance.json` records the reference hash; the `guidance` operation returns the app's
+current hash so an agent can tell when its installed copy is stale. Upgrading an older
+install with `--force` removes the retired `references/image-editing.md` file (keeping a
+backup beside it).
 
 ## CLI
 
@@ -71,7 +75,7 @@ output monitor.
 
 ## MCP
 
-Tools mirror the operation catalog. Results arrive as JSON text and structured content;
+Tools mirror the agent operation catalog (excluding in-app image generation and job tools). Results arrive as JSON text and structured content;
 `view_image` also returns its PNG as image content so the agent sees the art. Review
 results carry a resource link.
 
@@ -83,11 +87,11 @@ subscribing):
 - `pixelchat://projects/{projectId}/pending-exports`: items whose selected version
   differs from the source file. Updates when that set or a selected version changes,
   for example after the user picks an edit result or an export lands.
-- `pixelchat://guidance`: the current references and model catalog.
+- `pixelchat://guidance`: the current workflow and library references.
 
 Notifications are a convenience. The durable path is waiting calls: `review_wait` (pass
-the previous `cursor` as `afterSeq`), `activity_get` with `afterSeq` and `wait`, and
-`jobs_get` with `wait`. `review_wait` defaults to 50 seconds because some clients end tool
+the previous `cursor` as `afterSeq`) and `activity_get` with `afterSeq` and `wait`.
+`review_wait` defaults to 50 seconds because some clients end tool
 calls after 60 (Codex's `tool_timeout_sec`); the Codex installer entry raises that to 1900
 seconds so longer waits fit. Background watches never launch the desktop; they retry with
 backoff while it is closed.

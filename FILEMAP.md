@@ -41,14 +41,14 @@ Map of authored project files. Generated output (`out/`, `release/`, `node_modul
 | [native/helper.cpp](native/helper.cpp), [CMakeLists.txt](native/CMakeLists.txt) | `pixelchat-helper.exe`: DPAPI discovery protection, private directory ACL, installer PATH entry. |
 | [installer/agent.nsh](installer/agent.nsh) | NSIS hooks adding and removing the agent PATH entry. |
 | [installer/linux-after-install.sh](installer/linux-after-install.sh), [linux-after-remove.sh](installer/linux-after-remove.sh) | .deb scripts (electron-builder templates) linking `/usr/bin/pixelchat` to the agent CLI. |
-| [resources/skill/SKILL.md](resources/skill/SKILL.md), [references/](resources/skill/references) | Agent skill and its workflow, library/export, and image-editing references. |
+| [resources/skill/SKILL.md](resources/skill/SKILL.md), [references/](resources/skill/references) | Agent skill and its workflow and library/export references. |
 
 ## Main process
 
 | File | Responsibility |
 | --- | --- |
 | [src/main/index.ts](src/main/index.ts) | Electron lifecycle, hardened window and its remembered placement, fixed IPC command schemas, `pixel-media` protocol, bridge and browser-mode startup. |
-| [src/main/bridge.ts](src/main/bridge.ts) | Token-authenticated local bridge (named pipe or Unix socket) for the CLI. |
+| [src/main/bridge.ts](src/main/bridge.ts) | Token-authenticated local bridge (named pipe or Unix socket) for the CLI, excluding in-app image-job operations. |
 | [src/main/view-image.ts](src/main/view-image.ts) | Renders a revision as a PNG for agent vision: backdrop, scaling, numbered note pins and drawings. |
 | [src/main/store.ts](src/main/store.ts) | SQLite schema and repository for settings, projects, sessions, sources, items, revisions, reviews, notes, image jobs, and the activity log. |
 | [src/main/media.ts](src/main/media.ts) | Stores exact original bytes (plus provider originals of converted results) and WebP thumbnails per revision; prepares silent video playback copies with FFmpeg and reads frame facts with sharp. |
@@ -84,7 +84,7 @@ Map of authored project files. Generated output (`out/`, `release/`, `node_modul
 | [src/shared/image-models.ts](src/shared/image-models.ts) | Image model catalog (provider, qualities, alpha, mask support, input limits), size presets, and defaults. |
 | [src/shared/marks.ts](src/shared/marks.ts) | Bounds and start point of note drawings. |
 | [src/shared/api.ts](src/shared/api.ts) | Builds the fixed renderer API over a transport (IPC or browser host). |
-| [src/shared/operation-catalog.ts](src/shared/operation-catalog.ts) | Operation schemas and descriptions, and the JSON tool catalog the CLI and MCP serve. |
+| [src/shared/operation-catalog.ts](src/shared/operation-catalog.ts) | Operation schemas, descriptions, agent-bridge exclusions, and the JSON tool catalog the CLI and MCP serve. |
 | [src/shared/guidance.ts](src/shared/guidance.ts) | Embedded skill references, their hash, and topic selection. |
 | [src/shared/install.ts](src/shared/install.ts) | Skill installation for Codex, Claude Code, and Antigravity, plus optional MCP registration for Codex and Claude Code: preflight, backups, status, uninstall. |
 | [src/shared/discovery.ts](src/shared/discovery.ts) | Profile location and bridge endpoint discovery: DPAPI and private ACL on Windows, owner-only files on Linux. |
@@ -109,9 +109,9 @@ Map of authored project files. Generated output (`out/`, `release/`, `node_modul
 | [src/renderer/ChatProviderSettings.tsx](src/renderer/ChatProviderSettings.tsx) | Settings section for chat models and custom endpoints with capability tests. |
 | [src/renderer/Dialogs.tsx](src/renderer/Dialogs.tsx) | Shared modal shell and destructive-action confirmation. |
 | [src/renderer/LibraryView.tsx](src/renderer/LibraryView.tsx) | Library grid with search and filters, source management, and add-folder dialog. |
-| [src/renderer/ItemCard.tsx](src/renderer/ItemCard.tsx) | Grid card and thumbnail shared by Library and review boards; decision labels and in-card review decisions. |
+| [src/renderer/ItemCard.tsx](src/renderer/ItemCard.tsx) | Grid card and thumbnail shared by Library and review boards; review note previews, decision labels, and in-card review decisions. |
 | [src/renderer/useAnimation.ts](src/renderer/useAnimation.ts) | Decodes, plays, and seeks exact review frames on the viewer canvas. |
-| [src/renderer/ItemViewer.tsx](src/renderer/ItemViewer.tsx) | Item inspection (opens at Fit): Ctrl+wheel zoom at the cursor, panning, Pin/Draw/Mask tools, backdrops, versions, notes, edits, export, and keyboard decisions on a review entry's version. |
+| [src/renderer/ItemViewer.tsx](src/renderer/ItemViewer.tsx) | Item inspection (opens at Fit): Ctrl+wheel zoom at the cursor, panning, default Draw (auto-saved) and Pin tools (plus Mask and edits in Library only), backdrops, per-item review notes, versions, notes, export, and keyboard decisions on a review entry's version. |
 | [src/renderer/EditPanel.tsx](src/renderer/EditPanel.tsx) | Viewer edit prompt, model options, mask status, open-notes insertion, and the item's job list. |
 | [src/renderer/SettingsDialog.tsx](src/renderer/SettingsDialog.tsx) | Codex sign-in, Gemini key, chat model, and agent settings; provider-readiness context. |
 | [src/renderer/AgentSettings.tsx](src/renderer/AgentSettings.tsx) | Settings section to install, preview, check, and remove the agent skill and MCP registration. |

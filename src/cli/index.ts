@@ -8,7 +8,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 import { profileRoot, readDiscovery } from '../shared/discovery';
 import { installIntegration, skillText } from '../shared/install';
-import { operationCatalog } from '../shared/operation-catalog';
+import { AGENT_BRIDGE_EXCLUDED, operationCatalog } from '../shared/operation-catalog';
 import { WorkbenchError, type InstallationInput, type OperationResponse } from '../shared/workbench';
 import type { ActivityEntry, ItemSearchResult, ReviewSummary, ReviewWait } from '../shared/types';
 
@@ -57,14 +57,17 @@ function exchange(e: { pipe: string; token: string }, operation: string, args: u
     const abort = () => { socket.destroy(); reject(signal?.reason); };
     signal?.addEventListener('abort', abort, { once: true });
     socket.once('close', () => signal?.removeEventListener('abort', abort));
-    socket.setEncoding('utf8'); socket.setTimeout(REQUEST_TIMEOUT, () => { socket.destroy(); reject(new WorkbenchError('TIMEOUT', 'Request timed out. Inspect existing jobs before resubmitting.')); });
+    socket.setEncoding('utf8'); socket.setTimeout(REQUEST_TIMEOUT, () => { socket.destroy(); reject(new WorkbenchError('TIMEOUT', 'Request timed out.')); });
     socket.on('connect', () => socket.write(JSON.stringify({ token: e.token, operation, args }) + '\n'));
     socket.on('error', reject);
     socket.on('data', data => { buffer += data; if (Buffer.byteLength(buffer) > 64 * 1024 * 1024) { socket.destroy(); reject(new Error('Bridge response exceeds 64 MiB.')); } });
-    socket.on('end', () => { try { const response = JSON.parse(buffer); resolve(response); } catch { reject(new WorkbenchError('CONNECTION_LOST', 'Connection closed without a result. Do not repeat paid work with a new request ID.')); } });
+    socket.on('end', () => { try { const response = JSON.parse(buffer); resolve(response); } catch { reject(new WorkbenchError('CONNECTION_LOST', 'Connection closed without a result.')); } });
   });
 }
-async function call(operation: string, args: unknown = {}) { return exchange(await endpoint(), operation, args); }
+async function call(operation: string, args: unknown = {}) {
+  if (AGENT_BRIDGE_EXCLUDED.has(operation)) throw new WorkbenchError('UNKNOWN_OPERATION', 'Unknown workbench operation.');
+  return exchange(await endpoint(), operation, args);
+}
 async function result<T>(operation: string, args: unknown, signal?: AbortSignal) {
   // Discovery only: background observation never launches the desktop.
   const response = signal ? await exchange(await discovery(), operation, args, signal) : await call(operation, args);
@@ -160,7 +163,7 @@ function serveMcp(catalog: { name: string; description: string; inputSchema: Rec
     }
     server.registerResource('review', new ResourceTemplate('pixelchat://projects/{projectId}/reviews/{reviewId}', { list: undefined }), { mimeType: 'application/json', description: 'Review entries, decisions, and note threads with pins. Subscribe for saved changes; review_wait works without notifications.' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(await readReview(uri.href)) }] }));
     server.registerResource('pending-exports', new ResourceTemplate('pixelchat://projects/{projectId}/pending-exports', { list: undefined }), { mimeType: 'application/json', description: 'Items whose selected version differs from their source file, awaiting export_item. Subscribe to hear when the user selects a new version or an export lands; activity_get with wait works without notifications.' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(await readPending(uri.href)) }] }));
-    server.registerResource('guidance', 'pixelchat://guidance', { mimeType: 'application/json', description: 'Full current workflow, library, and image-editing guidance.' }, async () => ({ contents: [{ uri: 'pixelchat://guidance', mimeType: 'application/json', text: JSON.stringify(await call('guidance')) }] }));
+    server.registerResource('guidance', 'pixelchat://guidance', { mimeType: 'application/json', description: 'Full current workflow and library guidance.' }, async () => ({ contents: [{ uri: 'pixelchat://guidance', mimeType: 'application/json', text: JSON.stringify(await call('guidance')) }] }));
     for (const item of catalog) server.registerTool(item.name, { description: item.description, inputSchema: z.fromJSONSchema(item.inputSchema) as z.ZodObject<any> }, async (args: unknown) => {
       // The app is reached (or started) per call, so an unreachable app is a tool error, not a failed connection.
       const response = await call(item.name, args).catch((error): OperationResponse => ({ ok: false, error: { code: error instanceof WorkbenchError ? error.code : 'APP_UNAVAILABLE', message: error instanceof Error ? error.message : 'PixelChat could not be reached.' } }));
@@ -227,7 +230,7 @@ async function main() {
     output({ ok: true, result: installed }); return;
   }
   if (!command || command === 'help' || flags.help) {
-    output({ ok: true, result: { commands: ['status', 'tools', 'guidance', 'call <operation> --input <file.json> | --json <JSON>', 'watch-review <projectId> <reviewId> [--from user|any] [--once]', 'mcp', 'skill', 'skill install|uninstall|status --scope project|user --target codex|claude|antigravity [--project <absolute-directory>] [--directory <skills-parent>] [--mcp] [--dry-run] [--force]'], note: 'Operations take project IDs; image jobs return durable IDs. The app starts on demand. No provider credentials are accepted by this CLI.' } }); return;
+    output({ ok: true, result: { commands: ['status', 'tools', 'guidance', 'call <operation> --input <file.json> | --json <JSON>', 'watch-review <projectId> <reviewId> [--from user|any] [--once]', 'mcp', 'skill', 'skill install|uninstall|status --scope project|user --target codex|claude|antigravity [--project <absolute-directory>] [--directory <skills-parent>] [--mcp] [--dry-run] [--force]'], note: 'Operations take project IDs. The app starts on demand. No provider credentials are accepted by this CLI.' } }); return;
   }
   if (command === 'call' && !name) throw new WorkbenchError('INVALID_ARGUMENTS', 'Specify an operation; run pixelchat tools for schemas.');
   if (flags.input && flags.json) throw new WorkbenchError('INVALID_ARGUMENTS', 'Use either --input or --json.');

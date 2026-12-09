@@ -42,8 +42,8 @@ type Gesture = { screen: Point; last: Point; points: number[]; box: boolean }
  * and turns pointer gestures into the active tool's marks. Marks are stored in image pixels of their revision;
  * ones from another version are drawn dashed and mapped proportionally.
  */
-export function MarkLayer({ frame, revision, revisions, notes, tool, scale, draft, sketch, mask, penColor, brush, erasing, activeNoteId, onDraft, onStroke, onMask, onActivate }: {
-  frame?: number; revision: Revision; revisions: Revision[]; notes: NoteThread[]; tool: Tool; scale: number; draft: Pin | null; sketch: Stroke[]; mask: MaskShape[]
+export function MarkLayer({ frame, revision, revisions, notes, tool, scale, draft, sketch, sketchNoteId, mask, penColor, brush, erasing, activeNoteId, onDraft, onStroke, onMask, onActivate }: {
+  frame?: number; revision: Revision; revisions: Revision[]; notes: NoteThread[]; tool: Tool; scale: number; draft: Pin | null; sketch: Stroke[]; sketchNoteId: string | null; mask: MaskShape[]
   penColor: string; brush: number; erasing: boolean; activeNoteId: string | null
   onDraft: (pin: Pin) => void; onStroke: (stroke: Stroke) => void; onMask: (shape: MaskShape) => void; onActivate: (id: string | null) => void
 }) {
@@ -87,7 +87,7 @@ export function MarkLayer({ frame, revision, revisions, notes, tool, scale, draf
   const numbered = markedThreads(notes)
   const marked = numbered.filter(thread => thread.frame === null || (thread.frame === frame && thread.revisionId === revision.id))
 
-  return <div className={`mark-layer tool-${tool}`} title={tool === 'pin' ? 'Click to pin a point, drag to pin a region' : tool === 'draw' ? 'Draw on the image for the next note' : 'Paint the area to edit · Shift+drag for a box'}
+  return <div className={`mark-layer tool-${tool}`} title={tool === 'pin' ? 'Click to pin a point, drag to pin a region' : tool === 'draw' ? 'Draw on the image (saved automatically)' : 'Paint the area to edit · Shift+drag for a box'}
     onPointerDown={event => {
       if (event.button !== 0) return
       event.currentTarget.setPointerCapture(event.pointerId)
@@ -112,7 +112,7 @@ export function MarkLayer({ frame, revision, revisions, notes, tool, scale, draf
         </mask></defs>
         <rect className="mask-fill" width={width} height={height} mask={`url(#${maskId})`} />
       </>}
-      {marked.filter(thread => thread.sketch).map(thread => {
+      {marked.filter(thread => thread.sketch && thread.id !== sketchNoteId).map(thread => {
         const source = sizes.get(thread.revisionId) ?? revision
         return <svg key={thread.id} viewBox={`0 0 ${source.width} ${source.height}`} width={width} height={height} preserveAspectRatio="none"
           className={`note-drawing${thread.revisionId !== revision.id ? ' drawing-stale' : ''}`}>
@@ -126,14 +126,16 @@ export function MarkLayer({ frame, revision, revisions, notes, tool, scale, draf
       </>}
     </svg>
     {marked.map(thread => {
+      const strokes = thread.id === sketchNoteId ? sketch : thread.sketch
+      if (!thread.pin && (!strokes || !strokes.length)) return null
       const index = numbered.indexOf(thread)
       const source = sizes.get(thread.revisionId) ?? revision
       // A drawing without a pin is numbered where it starts.
-      const start = thread.sketch && strokeStart(thread.sketch)
+      const start = strokes?.length ? strokeStart(strokes) : null
       const pin = thread.pin ?? { x: Math.floor(start!.x), y: Math.floor(start!.y) }
       return <button key={thread.id} className={`pin-mark${pin.width ? ' pin-box' : ''}${thread.revisionId !== revision.id ? ' pin-stale' : ''}${thread.id === activeNoteId ? ' pin-active' : ''}`}
         style={shape(pin, source)} onPointerDown={event => event.stopPropagation()} onClick={() => onActivate(thread.id === activeNoteId ? null : thread.id)}
-        aria-label={`Note ${index + 1}`} title={thread.body}><span>{index + 1}</span></button>
+        aria-label={`Note ${index + 1}`} title={thread.body || 'Drawing'}><span>{index + 1}</span></button>
     })}
     {shownPin && <span className={`pin-mark pin-draft${shownPin.width ? ' pin-box' : ''}`} style={shape(shownPin, revision)} />}
   </div>
@@ -166,9 +168,10 @@ function Thread({ thread, pinNumber, revisionId, active, onActivate, onReply, on
       {older && <span className="badge" title="Written on another version of this item than the one shown">Other version</span>}
     </header>
     {thread.frame !== null && <button className="text-button" onClick={event => { event.stopPropagation(); onActivate() }}>Frame {thread.frame + 1}</button>}
-    <p>{thread.body}</p>
+    {thread.body ? <p>{thread.body}</p>
+      : thread.sketch && <p className="note-drawing-only">Drawing · {thread.sketch.length} {thread.sketch.length === 1 ? 'line' : 'lines'}</p>}
     {thread.pin && pinNumber === null && <small className="quiet-text">Pinned {pinLabel(thread.pin)}</small>}
-    {thread.sketch && <small className="quiet-text">Drawing {pinLabel(strokeBounds(thread.sketch))}</small>}
+    {thread.sketch && <small className="quiet-text">{thread.body ? `Drawing ${pinLabel(strokeBounds(thread.sketch))}` : pinLabel(strokeBounds(thread.sketch))}</small>}
     {thread.replies.map(reply => <div key={reply.id} className="note-reply">
       <header><strong className={`note-author author-${reply.author}`}>{author(reply.author)}</strong><small>{new Date(reply.createdAt).toLocaleString()}</small>
         <button className="icon-button" onClick={event => { event.stopPropagation(); onDelete(reply.id) }} aria-label="Delete reply" title="Delete reply"><Icon name="trash" /></button></header>
@@ -187,48 +190,49 @@ function Thread({ thread, pinNumber, revisionId, active, onActivate, onReply, on
 /** Item note threads with a composer. Notes target the viewed revision and, in a review, that review. */
 export const NotesPanel = forwardRef<HTMLTextAreaElement, {
   frame?: number; loadingFrame: boolean; onCompose: () => void
-  projectId: string; item: Item; revisionId: string; reviewId?: string; locked?: boolean; draft: Pin | null; sketch: Stroke[]; activeNoteId: string | null
-  onClearDraft: () => void; onClearSketch: () => void; onActivate: (id: string | null) => void; onError: (message: string) => void
-}>(function NotesPanel({ frame, loadingFrame, onCompose, projectId, item, revisionId, reviewId, locked, draft, sketch, activeNoteId, onClearDraft, onClearSketch, onActivate, onError }, composer) {
+  projectId: string; item: Item; revisionId: string; reviewId?: string; locked?: boolean; draft: Pin | null; sketch: Stroke[]; sketchNoteId: string | null; activeNoteId: string | null
+  onClearDraft: () => void; onClearSketch: () => void; onFinishSketch: (body: string, pin: Pin | null) => Promise<boolean>; onDetachNote: (id: string) => void; onActivate: (id: string | null) => void; onError: (message: string) => void
+}>(function NotesPanel({ frame, loadingFrame, onCompose, projectId, item, revisionId, reviewId, locked, draft, sketch, sketchNoteId, activeNoteId, onClearDraft, onClearSketch, onFinishSketch, onDetachNote, onActivate, onError }, composer) {
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
   const draftRef = useRef(draft)
-  const sketchRef = useRef(sketch)
   draftRef.current = draft
-  sketchRef.current = sketch
   const pinned = markedThreads(item.notes)
   const open = item.notes.filter(thread => !thread.resolvedAt), resolved = item.notes.filter(thread => thread.resolvedAt)
   const run = async (action: () => Promise<unknown>, fallback: string) => { try { await action(); return true } catch (error) { onError(message(error, fallback)); return false } }
   const add = async () => {
-    if (!body.trim() || busy || loadingFrame) return
+    if ((!body.trim() && !sketch.length) || busy || loadingFrame) return
     setBusy(true)
-    const submitted = body, pin = draft, drawing = sketch
-    if (await run(() => op('note_add', { projectId, itemId: item.id, body: submitted, revisionId, frame, ...(reviewId && !locked ? { reviewId } : {}), ...(pin ? { pin } : {}), ...(drawing.length ? { sketch: drawing } : {}) }), 'Could not add the note.')) {
-      // Keep anything typed, pinned, or drawn while the note was saving.
+    const submitted = body, pin = draft
+    const saved = sketch.length > 0
+      ? await onFinishSketch(submitted, pin)
+      : await run(() => op('note_add', { projectId, itemId: item.id, body: submitted, revisionId, frame, ...(reviewId && !locked ? { reviewId } : {}), ...(pin ? { pin } : {}) }), 'Could not add the note.')
+    if (saved) {
+      // Keep anything typed or pinned while the note was saving.
       setBody(current => current === submitted ? '' : current)
       if (draftRef.current === pin) onClearDraft()
-      if (sketchRef.current === drawing) onClearSketch()
     }
     setBusy(false)
   }
   const thread = (entry: NoteThread) => <Thread key={entry.id} thread={entry} revisionId={revisionId} pinNumber={pinned.includes(entry) ? pinned.indexOf(entry) + 1 : null} active={entry.id === activeNoteId}
     onActivate={() => onActivate(entry.id)}
     onReply={body => run(() => op('note_add', { projectId, itemId: item.id, parentId: entry.id, body }), 'Could not add the reply.')}
-    onResolve={resolved => void run(() => op('note_update', { projectId, noteId: entry.id, resolved }), 'Could not update the note.')}
+    onResolve={resolved => void run(() => op('note_update', { projectId, noteId: entry.id, resolved }), 'Could not update the note.').then(ok => { if (ok && resolved && entry.id === sketchNoteId) onDetachNote(entry.id) })}
     onDelete={setDeleting} />
 
+  const finishingDrawing = sketch.length > 0 && !body.trim()
   return <section className="viewer-section notes-section">
     <h3>Notes <span>{open.length}</span></h3>
     <div className="note-composer">
       <textarea onFocus={onCompose} ref={composer} rows={3} value={body} onChange={event => setBody(event.target.value)} aria-label="New note"
-        placeholder={draft || sketch.length ? 'Describe what should change where you marked…' : 'Leave a note for the agent. Click or drag on the image to pin a region, or use Draw to mark it up.'}
+        placeholder={draft || sketch.length ? 'Describe what should change where you marked…' : 'Leave a note for the agent. Draw on the image to mark it up, or switch to Pin to mark a region.'}
         onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void add() } if (event.key === 'Escape') event.currentTarget.blur() }} />
       <div className="note-actions">
         {frame !== undefined && <span className="badge">Frame {frame + 1}</span>}
         {draft && <span className="badge badge-accent pin-chip">Pin {pinLabel(draft)}<button onClick={onClearDraft} aria-label="Remove pin" title="Remove pin"><Icon name="x" /></button></span>}
-        {sketch.length > 0 && <span className="badge badge-accent pin-chip">Drawing · {sketch.length} {sketch.length === 1 ? 'line' : 'lines'}<button onClick={onClearSketch} aria-label="Remove drawing" title="Remove drawing"><Icon name="x" /></button></span>}
-        <button className="primary-button" onClick={() => void add()} disabled={busy || !body.trim() || loadingFrame} title="Add note (Ctrl+Enter)">Add note</button>
+        {sketch.length > 0 && <span className="badge badge-accent pin-chip" title="Drawn lines are saved automatically. Type a note to attach text to this drawing, or click Done to start a new one.">Drawing saved · {sketch.length} {sketch.length === 1 ? 'line' : 'lines'}<button onClick={onClearSketch} aria-label="Remove drawing" title="Delete drawing"><Icon name="x" /></button></span>}
+        <button className="primary-button" onClick={() => void add()} disabled={busy || (!body.trim() && !sketch.length) || loadingFrame} title={finishingDrawing ? 'Finish this drawing so the next line starts a new note (Ctrl+Enter)' : 'Add note (Ctrl+Enter)'}>{finishingDrawing ? 'Done' : 'Add note'}</button>
       </div>
       {locked && <small className="quiet-text">This review is completed, so new notes stay on the item only.</small>}
     </div>
@@ -238,6 +242,6 @@ export const NotesPanel = forwardRef<HTMLTextAreaElement, {
       {resolved.length > 0 && <details className="resolved-notes"><summary>Resolved ({resolved.length})</summary>{resolved.map(thread)}</details>}
     </div>
     {deleting && <ConfirmDialog eyebrow="Delete note" title="Delete this note?" confirmLabel="Delete" body="The note and its replies are removed permanently." onCancel={() => setDeleting(null)}
-      onConfirm={() => { const id = deleting; setDeleting(null); void run(() => op('note_delete', { projectId, noteId: id }), 'Could not delete the note.') }} />}
+      onConfirm={() => { const id = deleting; setDeleting(null); if (id === sketchNoteId) onDetachNote(id); void run(() => op('note_delete', { projectId, noteId: id }), 'Could not delete the note.') }} />}
   </section>
 })

@@ -177,6 +177,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .item-copy { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px 10px; border-top: 1px solid var(--line); }
 .item-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .item-copy small { color: var(--quiet); font: 11px var(--font-mono); }
+.card-review-note { display: -webkit-box; margin: 4px 0 0; overflow: hidden; color: var(--text-2); font-size: 12px; line-height: 1.35; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .item-badges { position: absolute; top: 7px; left: 7px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
 .source-dialog { width: min(560px, 92vw); }
 .project-dialog-body small { color: var(--quiet); font-size: 11px; }
@@ -296,6 +297,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .note-thread header small, .note-reply header small { color: var(--quiet); font-size: 11px; }
 .note-thread header .badge { margin-left: auto; }
 .note-thread p, .note-reply p { margin: 0; color: var(--text); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-thread p.note-drawing-only { color: var(--muted); font-style: italic; }
+.review-entry-note p { margin: 0; padding: 9px 11px; border-left: 3px solid var(--accent-line); border-radius: 0 6px 6px 0; color: var(--text-2); background: var(--surface-2); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .note-thread > .quiet-text { margin: 0; font-size: 11px; }
 .note-author { font-size: 12px; }
 .author-agent { color: var(--accent); }

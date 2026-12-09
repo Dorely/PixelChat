@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import workflow from '../../resources/skill/references/workflow.md?raw';
 import library from '../../resources/skill/references/library.md?raw';
-import imageEditing from '../../resources/skill/references/image-editing.md?raw';
 
 /** Canonical skill references: the app, the CLI build, and the installer all embed these exact texts. */
-export const guidanceDocuments: Record<string, string> = { 'workflow.md': workflow, 'library.md': library, 'image-editing.md': imageEditing };
+export const guidanceDocuments: Record<string, string> = { 'workflow.md': workflow, 'library.md': library };
 
 /** Hash of the complete manifest; installed skills record it in guidance.json to detect stale copies. */
 export const guidanceHash = () => createHash('sha256').update(JSON.stringify(guidanceDocuments)).digest('hex');

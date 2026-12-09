@@ -7,6 +7,8 @@ import { guidanceDocuments, guidanceHash } from './guidance';
 import skillText from '../../resources/skill/SKILL.md?raw';
 import { installationSchema, WorkbenchError, type InstallationInput } from './workbench';
 
+const OBSOLETE_SKILL_FILES = ['references/image-editing.md'];
+
 export { skillText };
 export function skillFiles(): Record<string, string> {
   return { 'SKILL.md': skillText, ...Object.fromEntries(Object.entries(guidanceDocuments).map(([name, value]) => [`references/${name}`, value])), 'guidance.json': JSON.stringify({ version: 1, hash: guidanceHash() }, null, 2) + '\n' };
@@ -30,11 +32,19 @@ export async function installIntegration(raw: InstallationInput, runtime: string
     if (process.platform !== 'win32' || ![...roots].some(root => root.toLowerCase() === custom.toLowerCase())) roots.add(custom);
   }
   const plan: { path: string; old?: string; content?: string; status: string }[] = [];
-  if (input.skill) for (const root of roots) for (const [relative, content] of Object.entries(skillFiles())) {
-    const path = join(root, relative), old = await read(path);
-    const conflict = old !== undefined && old !== content;
-    if (conflict && !input.force && input.action !== 'status') throw new WorkbenchError('INSTALL_CONFLICT', `File differs: ${path}. Use force only to replace/remove this customization.`);
-    plan.push({ path, old, content: input.action === 'uninstall' ? undefined : content, status: old === undefined ? 'missing' : conflict ? 'different' : 'up-to-date' });
+  if (input.skill) for (const root of roots) {
+    for (const [relative, content] of Object.entries(skillFiles())) {
+      const path = join(root, relative), old = await read(path);
+      const conflict = old !== undefined && old !== content;
+      if (conflict && !input.force && input.action !== 'status') throw new WorkbenchError('INSTALL_CONFLICT', `File differs: ${path}. Use force only to replace/remove this customization.`);
+      plan.push({ path, old, content: input.action === 'uninstall' ? undefined : content, status: old === undefined ? 'missing' : conflict ? 'different' : 'up-to-date' });
+    }
+    for (const relative of OBSOLETE_SKILL_FILES) {
+      const path = join(root, relative), old = await read(path);
+      if (old === undefined) continue;
+      if (!input.force && input.action !== 'status') throw new WorkbenchError('INSTALL_CONFLICT', `Obsolete skill file present: ${path}. Use force only to replace/remove this customization.`);
+      plan.push({ path, old, content: undefined, status: 'obsolete' });
+    }
   }
   const entry = { command: runtime, args: [client, 'mcp'] };
   // Codex ends tool calls after 60 seconds by default; review_wait may hold one for up to 1800.

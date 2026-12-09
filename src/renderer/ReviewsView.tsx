@@ -45,7 +45,7 @@ export function NewReviewDialog({ projectId, initial, onClose, onCreated }: { pr
   return <Modal eyebrow="Reviews" title="New review" label="New review" busy={busy} className="source-dialog" onClose={onClose}>
     <div className="project-dialog-body">
       <label>Title<input autoFocus value={title} onChange={event => setTitle(event.target.value)} maxLength={120} placeholder="Character pass" aria-label="Review title" /></label>
-      <label>Instructions <small>Optional. What to look for; agents read this with the notes.</small><textarea rows={3} value={instructions} onChange={event => setInstructions(event.target.value)} /></label>
+      <label>Instructions <small>Optional. Overall guidance for the review; items can also carry their own review notes.</small><textarea rows={3} value={instructions} onChange={event => setInstructions(event.target.value)} /></label>
       <label className="check-row"><input type="checkbox" checked={mode === 'contest'} onChange={event => setMode(event.target.checked ? 'contest' : 'standard')} /> Contest <small>The items are candidates; you pick the winners and the rest need no decision.</small></label>
       {mode === 'contest' && <label>Winners to pick<input type="number" min={1} max={Math.max(1, (match?.total ?? 2) - 1)} value={picks} onChange={event => setPicks(Math.max(1, Math.floor(Number(event.target.value)) || 1))} aria-label="Winners to pick" /></label>}
       <div className="dialog-filters">
@@ -164,12 +164,12 @@ function ReviewBoard({ projectId, reviewId, focusItemId, onBack, onSwitch, onCha
     </div>
     {shown.length === 0 ? <div className="empty-state"><div className="empty-icon"><Icon name="check" /></div><h2>Nothing here</h2><p>No entries match this filter.</p></div>
       : <div className="item-grid">{shown.map((entry, index) => <ItemCard key={entry.revisionId} item={entry.item} onOpen={() => open([...targets(shown), ...targets(references)], index)}
-        review={{ version: entry.revision, decision: entry.decision, mode: review.mode, reference: false, openNotes: entry.openNotes, newerVersions: entry.newerVersions, locked: completed, onDecide: decision => void decide(entry.revisionId, decision) }} />)}</div>}
+        review={{ version: entry.revision, note: entry.note, decision: entry.decision, mode: review.mode, reference: false, openNotes: entry.openNotes, newerVersions: entry.newerVersions, locked: completed, onDecide: decision => void decide(entry.revisionId, decision) }} />)}</div>}
     {references.length > 0 && <>
       <h2 className="review-section-title">Reference <span className="count-pill">{references.length}</span></h2>
       <p className="quiet-text">Context for this review. Nothing here is accepted or rejected.</p>
       <div className="item-grid">{references.map((entry, index) => <ItemCard key={entry.revisionId} item={entry.item} onOpen={() => open([...targets(shown), ...targets(references)], shown.length + index)}
-        review={{ version: entry.revision, decision: 'unreviewed', mode: review.mode, reference: true, openNotes: entry.openNotes, newerVersions: entry.newerVersions, locked: true, onDecide: () => undefined }} />)}</div>
+        review={{ version: entry.revision, note: entry.note, decision: 'unreviewed', mode: review.mode, reference: true, openNotes: entry.openNotes, newerVersions: entry.newerVersions, locked: true, onDecide: () => undefined }} />)}</div>
     </>}
     {viewer && viewer.items[viewer.index] && <ItemViewer projectId={projectId} items={viewer.items} index={viewer.index} review={{ id: review.id, completed, mode: review.mode, entries: entryMap }}
       onIndex={index => setViewer(current => current && { ...current, index })} onClose={() => setViewer(null)} onError={onError} />}

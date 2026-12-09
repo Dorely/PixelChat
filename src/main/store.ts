@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { WorkbenchError } from '../shared/workbench';
 import type { ActivityEntry, Stroke, Decision, ImageJob, ImageJobInput, Item, ItemSearchResult, ItemStatusFilter, ItemSummary, Note, NoteThread, Origin, Pin, Project, Review, ReviewEntry, ReviewMode, ReviewStatus, ReviewSummary, Revision, RevisionOrigin, ScanReport, Session, Source, TitleSource } from '../shared/types';
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 const ACTIVE_PROJECT_KEY = 'project-active';
 const DEFAULT_PROJECT_NAME = 'Default';
 export const now = () => new Date().toISOString();
@@ -73,10 +73,11 @@ export function clampSketch(strokes: Stroke[], width: number, height: number): S
 /** Stored facts for a new revision; MediaStore writes the file first. */
 export interface RevisionInput { id: string; file: string; sha256: string; bytes: number; width: number; height: number; frames: number; format: Revision['format']; hasAlpha: boolean; opaque: boolean; origin: RevisionOrigin; parentId?: string | null; provenance?: Record<string, unknown> }
 export interface ItemPatch { name?: string; description?: string; tags?: string[]; selectedRevisionId?: string }
+export interface EntryNoteInput { revisionId?: string; itemId?: string; note: string }
 export interface ReviewPatch {
-  title?: string; instructions?: string; mode?: ReviewMode; picks?: number; revisionIds?: string[]; addRevisionIds?: string[]; referenceRevisionIds?: string[]; addReferenceRevisionIds?: string[]
+  title?: string; instructions?: string; mode?: ReviewMode; picks?: number; revisionIds?: string[]; addRevisionIds?: string[]; referenceRevisionIds?: string[]; addReferenceRevisionIds?: string[]; entryNotes?: EntryNoteInput[]
 }
-export interface NoteInput { itemId: string; body: string; reviewId?: string; revisionId?: string; parentId?: string; frame?: number; pin?: Pin; sketch?: Stroke[] }
+export interface NoteInput { itemId: string; body?: string; reviewId?: string; revisionId?: string; parentId?: string; frame?: number; pin?: Pin; sketch?: Stroke[] }
 export interface NotePatch { body?: string; pin?: Pin | null; sketch?: Stroke[] | null; resolved?: boolean }
 
 /** SQLite owner for every workspace record. Callers pass explicit project scope. */
@@ -183,6 +184,9 @@ export class Store {
     })();
     if (version < 8) this.db.transaction(() => {
       this.db.exec('ALTER TABLE notes ADD COLUMN frame INTEGER; PRAGMA user_version = 8;');
+    })();
+    if (version < 9) this.db.transaction(() => {
+      this.db.exec("ALTER TABLE review_entries ADD COLUMN note TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 9;");
     })();
     if (!this.db.prepare('SELECT 1 FROM projects LIMIT 1').get()) this.createProject(DEFAULT_PROJECT_NAME);
     if (!this.setting(ACTIVE_PROJECT_KEY, '') || !this.db.prepare('SELECT 1 FROM projects WHERE id=?').get(this.setting(ACTIVE_PROJECT_KEY, '')))
@@ -402,13 +406,13 @@ export class Store {
   /** A review with its ordered entries (each an exact version) and the note threads on those versions. */
   review(id: string, projectId: string, filter: { decision?: Decision; includeResolved?: boolean } = {}): Review {
     const summary = this.reviewSummary(id, projectId);
-    const entries = (this.db.prepare(`SELECT ${ITEM_COLUMNS}, x.revision_id AS x_revision_id, x.role AS x_role, x.position AS x_position, x.decision AS x_decision, x.decided_at AS x_decided_at, x.decided_by AS x_decided_by,
+    const entries = (this.db.prepare(`SELECT ${ITEM_COLUMNS}, x.revision_id AS x_revision_id, x.role AS x_role, x.position AS x_position, x.note AS x_note, x.decision AS x_decision, x.decided_at AS x_decided_at, x.decided_by AS x_decided_by,
       e.origin AS e_origin, e.width AS e_width, e.height AS e_height, e.frames AS e_frames, e.format AS e_format, e.has_alpha AS e_has_alpha, e.opaque AS e_opaque, e.created_at AS e_created_at,
       (SELECT COUNT(*) FROM revisions later WHERE later.item_id = i.id AND later.created_at > e.created_at) AS x_newer,
       (SELECT COUNT(*) FROM notes n WHERE n.revision_id = x.revision_id AND n.parent_id IS NULL AND n.resolved_at IS NULL) AS x_open_notes
       ${ITEM_FROM} JOIN review_entries x ON x.item_id = i.id JOIN revisions e ON e.id = x.revision_id WHERE x.review_id = ? ORDER BY x.role DESC, x.position`).all(id) as Row[])
       .map((r): ReviewEntry => ({
-        revisionId: r.x_revision_id, itemId: r.id, role: r.x_role, position: r.x_position, decision: r.x_decision, decidedAt: r.x_decided_at, decidedBy: r.x_decided_by,
+        revisionId: r.x_revision_id, itemId: r.id, role: r.x_role, position: r.x_position, note: r.x_note, decision: r.x_decision, decidedAt: r.x_decided_at, decidedBy: r.x_decided_by,
         revision: { id: r.x_revision_id, origin: r.e_origin, width: r.e_width, height: r.e_height, frames: r.e_frames, format: r.e_format, hasAlpha: !!r.e_has_alpha, opaque: !!r.e_opaque, createdAt: r.e_created_at },
         newerVersions: r.x_newer, openNotes: r.x_open_notes, item: itemSummary(r),
       }))
@@ -464,15 +468,40 @@ export class Store {
     const picked = (this.db.prepare("SELECT COUNT(*) AS count FROM review_entries WHERE review_id=? AND role='subject' AND decision='accepted'").get(reviewId) as Row).count as number;
     if (mode === 'contest' && picked > picks) throw new WorkbenchError('INVALID_ARGUMENTS', `The review has ${picked} accepted versions, more than ${picks} picks. Clear some first.`);
   }
+  private setEntryNotes(reviewId: string, notes: EntryNoteInput[]) {
+    const rows = this.db.prepare('SELECT revision_id, item_id FROM review_entries WHERE review_id=?').all(reviewId) as Row[];
+    const byRevision = new Set(rows.map(r => r.revision_id as string));
+    const byItem = new Map<string, string[]>();
+    for (const row of rows) {
+      const list = byItem.get(row.item_id) ?? [];
+      list.push(row.revision_id);
+      byItem.set(row.item_id, list);
+    }
+    const update = this.db.prepare('UPDATE review_entries SET note=? WHERE review_id=? AND revision_id=?');
+    for (const entry of notes) {
+      if (!!entry.revisionId === !!entry.itemId) throw new WorkbenchError('INVALID_ARGUMENTS', 'Each entry note must specify exactly one of revisionId or itemId.');
+      let revisionId = entry.revisionId;
+      if (revisionId) {
+        if (!byRevision.has(revisionId)) throw new WorkbenchError('NOT_FOUND', `Version ${revisionId} is not in this review.`);
+      } else {
+        const matches = byItem.get(entry.itemId!) ?? [];
+        if (!matches.length) throw new WorkbenchError('NOT_FOUND', `Item ${entry.itemId} is not in this review.`);
+        if (matches.length > 1) throw new WorkbenchError('INVALID_ARGUMENTS', `Item ${entry.itemId} has multiple versions in this review; pass revisionId instead.`);
+        revisionId = matches[0]!;
+      }
+      update.run(entry.note.trim(), reviewId, revisionId);
+    }
+  }
   private entryIds(reviewId: string, role: 'subject' | 'reference'): string[] {
     return (this.db.prepare('SELECT revision_id FROM review_entries WHERE review_id=? AND role=? ORDER BY position').all(reviewId, role) as Row[]).map(r => r.revision_id as string);
   }
-  createReview(projectId: string, input: { title: string; instructions: string; mode?: ReviewMode; picks?: number; revisionIds: string[]; referenceRevisionIds?: string[] }, origin: Origin): ReviewSummary {
+  createReview(projectId: string, input: { title: string; instructions: string; mode?: ReviewMode; picks?: number; revisionIds: string[]; referenceRevisionIds?: string[]; entryNotes?: EntryNoteInput[] }, origin: Origin): ReviewSummary {
     const id = randomUUID(), at = now(), mode = input.mode ?? 'standard', picks = input.picks ?? 1;
     if (input.picks !== undefined && mode !== 'contest') throw new WorkbenchError('INVALID_ARGUMENTS', 'picks applies to contests.');
     this.tx(() => {
       this.db.prepare('INSERT INTO reviews (id,project_id,title,instructions,mode,picks,status,revision,created_at,created_by,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(id, projectId, input.title.trim(), input.instructions.trim(), mode, picks, 'active', 1, at, origin, at);
       this.setEntries(projectId, id, mode, picks, input.revisionIds, input.referenceRevisionIds ?? []);
+      if (input.entryNotes?.length) this.setEntryNotes(id, input.entryNotes);
       this.appendActivity(projectId, origin, 'review.created', { reviewId: id }, { title: input.title.trim(), mode, picks, entries: new Set(input.revisionIds).size, references: new Set(input.referenceRevisionIds ?? []).size });
     });
     return this.reviewSummary(id, projectId);
@@ -488,6 +517,7 @@ export class Store {
         const references = [...(patch.referenceRevisionIds ?? this.entryIds(id, 'reference')), ...(patch.addReferenceRevisionIds ?? [])];
         this.setEntries(projectId, id, mode, picks, subjects, references);
       }
+      if (patch.entryNotes?.length) this.setEntryNotes(id, patch.entryNotes);
       this.touchReview(id);
       this.appendActivity(projectId, origin, 'review.updated', { reviewId: id }, { fields: Object.keys(patch) });
     });
@@ -556,6 +586,7 @@ export class Store {
    */
   addNote(projectId: string, input: NoteInput, origin: Origin): Note {
     const item = this.item(input.itemId, projectId);
+    const body = (input.body ?? '').trim();
     let reviewId = input.reviewId ?? null, parentId: string | null = null;
     const reviewed = reviewId && !input.revisionId
       ? (this.db.prepare('SELECT revision_id FROM review_entries WHERE review_id=? AND item_id=? ORDER BY position DESC LIMIT 1').get(reviewId, item.id) as Row | undefined)?.revision_id as string | undefined : undefined;
@@ -563,11 +594,15 @@ export class Store {
     if (input.parentId) {
       const parent = this.noteRow(input.parentId, projectId);
       if (parent.item_id !== item.id) throw new WorkbenchError('INVALID_ARGUMENTS', 'A reply must be on the same item as its note.');
+      if (!body) throw new WorkbenchError('INVALID_ARGUMENTS', 'Replies require a note body.');
       if (input.frame !== undefined || input.pin || input.sketch) throw new WorkbenchError('INVALID_ARGUMENTS', 'Replies cannot carry frames, pins, or drawings. Add a new note for another region.');
       parentId = parent.parent_id ?? parent.id;
       reviewId = input.reviewId ?? parent.review_id;
       revisionId = input.revisionId ?? parent.revision_id;
-    } else if (reviewId && this.reviewSummary(reviewId, projectId).status === 'completed') throw new WorkbenchError('REVIEW_COMPLETED', 'The review is completed. Reopen it before adding notes to it.');
+    } else {
+      if (!body && !input.sketch?.length) throw new WorkbenchError('INVALID_ARGUMENTS', 'A note requires text or a drawing.');
+      if (reviewId && this.reviewSummary(reviewId, projectId).status === 'completed') throw new WorkbenchError('REVIEW_COMPLETED', 'The review is completed. Reopen it before adding notes to it.');
+    }
     if (reviewId && !parentId && !this.db.prepare('SELECT 1 FROM review_entries x JOIN reviews v ON v.id = x.review_id WHERE x.review_id=? AND x.revision_id=? AND v.project_id=?').get(reviewId, revisionId, projectId))
       throw new WorkbenchError('INVALID_ARGUMENTS', 'That version is not in the review.');
     const version = item.revisions.find(entry => entry.id === revisionId);
@@ -579,7 +614,7 @@ export class Store {
     const id = randomUUID(), at = now();
     this.tx(() => {
       this.db.prepare('INSERT INTO notes (id,project_id,item_id,review_id,revision_id,parent_id,author,body,pin,sketch,frame,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(id, projectId, item.id, reviewId, revisionId, parentId, origin, input.body.trim(), pin ? JSON.stringify(pin) : null, sketch ? JSON.stringify(sketch) : null, input.frame ?? null, at, at);
+        .run(id, projectId, item.id, reviewId, revisionId, parentId, origin, body, pin ? JSON.stringify(pin) : null, sketch ? JSON.stringify(sketch) : null, input.frame ?? null, at, at);
       this.appendActivity(projectId, origin, 'note.added', { itemId: item.id, reviewId: reviewId ?? undefined }, { noteId: id, parentId, revisionId, frame: input.frame ?? null, pinned: !!pin, drawn: !!sketch });
     });
     return note(this.noteRow(id, projectId));
@@ -590,13 +625,16 @@ export class Store {
     if ((patch.body !== undefined || patch.pin !== undefined || patch.sketch !== undefined) && origin === 'agent' && row.author !== 'agent') throw new WorkbenchError('FORBIDDEN', "Agents cannot edit the user's notes. Reply instead.");
     if (row.parent_id && (patch.pin || patch.sketch || patch.resolved !== undefined)) throw new WorkbenchError('INVALID_ARGUMENTS', 'Only root notes carry pins, drawings, and resolution.');
     const size = this.revisionSize(row.revision_id);
+    const nextBody = patch.body !== undefined ? patch.body.trim() : row.body as string;
     let pin: string | null = row.pin, sketch: string | null = row.sketch;
     if (patch.pin !== undefined) pin = patch.pin ? JSON.stringify(clampPin(patch.pin, size.width, size.height)) : null;
     if (patch.sketch !== undefined) sketch = patch.sketch ? JSON.stringify(clampSketch(patch.sketch, size.width, size.height)) : null;
+    if (row.parent_id && !nextBody) throw new WorkbenchError('INVALID_ARGUMENTS', 'Replies require a note body.');
+    if (!row.parent_id && !nextBody && !sketch) throw new WorkbenchError('INVALID_ARGUMENTS', 'A note requires text or a drawing.');
     const resolving = patch.resolved !== undefined && patch.resolved !== !!row.resolved_at;
     const kind = resolving ? (patch.resolved ? 'note.resolved' : 'note.reopened') : 'note.updated';
     this.tx(() => {
-      this.db.prepare('UPDATE notes SET body=?, pin=?, sketch=?, resolved_at=?, resolved_by=?, updated_at=? WHERE id=?').run(patch.body?.trim() ?? row.body, pin, sketch,
+      this.db.prepare('UPDATE notes SET body=?, pin=?, sketch=?, resolved_at=?, resolved_by=?, updated_at=? WHERE id=?').run(nextBody, pin, sketch,
         resolving ? (patch.resolved ? now() : null) : row.resolved_at, resolving ? (patch.resolved ? origin : null) : row.resolved_by, now(), id);
       this.appendActivity(projectId, origin, kind, { itemId: row.item_id, reviewId: row.review_id ?? undefined }, { noteId: id, fields: Object.keys(patch) });
     });

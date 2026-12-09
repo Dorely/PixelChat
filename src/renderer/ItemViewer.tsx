@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Decision, Item, ItemSummary, MaskShape, Pin, ReviewEntry, ReviewMode, Revision, Stroke } from '../shared/types'
+import type { Decision, Item, ItemSummary, MaskShape, Note, Pin, ReviewEntry, ReviewMode, Revision, Stroke } from '../shared/types'
 import { useAnimation } from './useAnimation'
 import { ConfirmDialog } from './Dialogs'
 import EditPanel from './EditPanel'
@@ -43,12 +43,19 @@ const provenanceLine = (revision: Revision) => {
 }
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
+/** Active auto-saved drawing session tied to one item revision (and frame). */
+interface SketchSession {
+  projectId: string; itemId: string; revisionId: string; frame?: number; reviewId?: string; locked?: boolean
+  strokes: Stroke[]; savedStrokes: Stroke[] | null; noteId: string | null; seen: boolean; active: boolean; chain: Promise<void>
+}
+
 /**
  * Full-size inspection of one item at a time: zoom (Ctrl+wheel at the cursor) and panning, backdrops, versions,
- * note threads with region pins and drawings, edit masks, and, inside a review, keyboard decisions.
+ * note threads with auto-saved drawings and region pins, edit masks (library only), and, inside a review, per-entry review notes and keyboard decisions.
  */
 export default function ItemViewer({ projectId, items, index, review, onIndex, onClose, onError }: { projectId: string; items: ViewerTarget[]; index: number; review?: ViewerReview; onIndex: (index: number) => void; onClose: () => void; onError: (message: string) => void }) {
   const { item: summary, revisionId: targetId } = items[index]!
+  const canEdit = !review
   const [item, setItem] = useState<Item | null>(null)
   const [viewingId, setViewingId] = useState('')
   const [zoom, setZoom] = useState<Zoom>('fit')
@@ -58,9 +65,13 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
   const [stage, setStage] = useState<HTMLDivElement | null>(null)
   const canvas = useRef<HTMLDivElement>(null)
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 })
-  const [tool, setTool] = useState<Tool>('pin')
-  // The drawing for the next note and the edit mask belong to the viewed version's pixels.
+  const [tool, setTool] = useState<Tool>('draw')
+  const activeTool: Tool = canEdit ? tool : tool === 'mask' ? 'draw' : tool
+  // Drawn lines save immediately into a drawing note; edit masks belong to the library viewer's viewed version.
   const [sketch, setSketch] = useState<Stroke[]>([])
+  const [sketchNoteId, setSketchNoteId] = useState<string | null>(null)
+  const sketchSession = useRef<SketchSession | null>(null)
+  const currentView = useRef({ itemId: '', revisionId: '' })
   const [mask, setMask] = useState<MaskShape[]>([])
   const [brush, setBrush] = useState(8)
   const [erasing, setErasing] = useState(false)
@@ -77,6 +88,47 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
   // Reference entries are context: notes only, no decision.
   const decidable = entry?.role === 'subject'
 
+  const detachSketch = useCallback(() => {
+    if (sketchSession.current) sketchSession.current.active = false
+    sketchSession.current = null
+    setSketch([])
+    setSketchNoteId(null)
+  }, [])
+  useEffect(() => () => { if (sketchSession.current) sketchSession.current.active = false }, [])
+
+  const syncSketch = useCallback((session: SketchSession) => {
+    session.chain = session.chain.then(async () => {
+      const current = session.strokes
+      if (current === session.savedStrokes) return
+      if (current.length === 0) {
+        if (!session.noteId) { session.savedStrokes = current; return }
+        await op('note_delete', { projectId: session.projectId, noteId: session.noteId })
+        session.noteId = null
+        session.seen = false
+        session.savedStrokes = current
+        if (session.active) setSketchNoteId(null)
+        return
+      }
+      if (!session.noteId) {
+        const created = await op<Note>('note_add', {
+          projectId: session.projectId, itemId: session.itemId, body: '', revisionId: session.revisionId,
+          ...(session.frame !== undefined ? { frame: session.frame } : {}),
+          ...(session.reviewId && !session.locked ? { reviewId: session.reviewId } : {}),
+          sketch: current,
+        })
+        session.noteId = created.id
+        session.savedStrokes = current
+        if (session.active) setSketchNoteId(created.id)
+      } else {
+        await op('note_update', { projectId: session.projectId, noteId: session.noteId, sketch: current })
+        session.savedStrokes = current
+      }
+    }).catch(error => {
+      if (!session.active && error instanceof OperationError && error.code === 'NOT_FOUND') return
+      onError(error instanceof Error ? error.message : 'Could not save the drawing.')
+    })
+  }, [onError])
+
   const load = useCallback(async () => {
     try {
       const loaded = await op<Item>('item_get', { projectId, itemId: summary.id })
@@ -85,9 +137,20 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
     }
     catch (error) { onError(error instanceof Error ? error.message : 'Could not load the item.') }
   }, [projectId, summary.id, targetId, onError])
-  useEffect(() => { setItem(null); setViewingId(''); setZoom('fit'); setDraft(null); setActiveNoteId(null); void load() }, [summary.id, targetId])
+  useEffect(() => { detachSketch(); setItem(null); setViewingId(''); setZoom('fit'); setDraft(null); setActiveNoteId(null); void load() }, [summary.id, targetId, detachSketch])
   useEffect(() => window.pixel.onChanged(() => void load()), [load])
   useEffect(() => { try { localStorage.setItem(PREFERENCES, JSON.stringify(preferences)) } catch { /* storage unavailable */ } }, [preferences])
+  useEffect(() => {
+    const session = sketchSession.current
+    if (!session?.noteId || !item || session.itemId !== item.id) return
+    const found = item.notes.find(thread => thread.id === session.noteId)
+    if (found) {
+      session.seen = true
+      if (found.resolvedAt) detachSketch()
+    } else if (session.seen) {
+      detachSketch()
+    }
+  }, [item, detachSketch])
 
   // Keys can arrive faster than renders; the ref keeps rapid decisions on the right item.
   const position = useRef(index)
@@ -95,8 +158,10 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
   const step = (direction: 1 | -1) => { const next = position.current + direction; if (next >= 0 && next < items.length) { position.current = next; onIndex(next) } }
 
   const revision = item?.revisions.find(entry => entry.id === viewingId) ?? null
+  currentView.current = { itemId: summary.id, revisionId: revision?.id ?? '' }
   const animation = useAnimation(revision, onError)
-  const playbackLocked = !!draft || sketch.length > 0
+  // Saved drawings stay on their frame when scrubbing; only an unsaved draft pin locks playback.
+  const playbackLocked = !!draft
   const pendingJump = useRef<{ id: string; frame: number } | null>(null)
   useEffect(() => {
     const jump = pendingJump.current
@@ -106,10 +171,76 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
     setActiveNoteId(id)
     const note = item?.notes.find(thread => thread.id === id)
     if (!note || note.frame === null || playbackLocked) return
-    if (note.revisionId === revision?.id) animation.seek(note.frame)
-    else { pendingJump.current = { id: note.revisionId, frame: note.frame }; setViewingId(note.revisionId) }
+    if (note.revisionId === revision?.id) {
+      if (note.frame !== animation.frame) detachSketch()
+      animation.seek(note.frame)
+    } else { pendingJump.current = { id: note.revisionId, frame: note.frame }; setViewingId(note.revisionId) }
   }
-  useEffect(() => { setDraft(null); setSketch([]); setMask([]); setErasing(false); if (revision) setBrush(defaultBrush(revision)) }, [revision?.id])
+  useEffect(() => { detachSketch(); setDraft(null); setMask([]); setErasing(false); if (revision) setBrush(defaultBrush(revision)) }, [revision?.id, detachSketch])
+
+  const addStroke = (stroke: Stroke) => {
+    if (!revision || (animation.enabled && animation.frame === undefined)) return
+    const frame = animation.enabled ? animation.frame : undefined
+    const reviewId = entry && revision.id === entry.revisionId ? review?.id : undefined
+    let session = sketchSession.current
+    if (!session || session.itemId !== summary.id || session.revisionId !== revision.id || session.frame !== frame || session.reviewId !== reviewId || session.locked !== review?.completed) {
+      if (session) session.active = false
+      session = { projectId, itemId: summary.id, revisionId: revision.id, frame, reviewId, locked: review?.completed, strokes: [], savedStrokes: null, noteId: null, seen: false, active: true, chain: Promise.resolve() }
+      sketchSession.current = session
+    }
+    const next = [...session.strokes, stroke]
+    session.strokes = next
+    setSketch(next)
+    syncSketch(session)
+  }
+  const undoStroke = () => {
+    const session = sketchSession.current
+    if (!session || !session.strokes.length) return
+    const next = session.strokes.slice(0, -1)
+    session.strokes = next
+    setSketch(next)
+    syncSketch(session)
+  }
+  const clearSketch = () => {
+    const session = sketchSession.current
+    if (!session || !session.strokes.length) return
+    session.strokes = []
+    setSketch([])
+    syncSketch(session)
+  }
+  const finishSketch = async (submittedBody: string, pin: Pin | null): Promise<boolean> => {
+    const session = sketchSession.current
+    if (!session || !session.strokes.length) return false
+    // Detach immediately so any stroke drawn while saving starts a fresh note.
+    session.active = false
+    sketchSession.current = null
+    setSketch([])
+    setSketchNoteId(null)
+    await session.chain
+    const trimmed = submittedBody.trim()
+    try {
+      if (session.noteId) {
+        if (trimmed || pin) await op('note_update', { projectId, noteId: session.noteId, ...(trimmed ? { body: trimmed } : {}), ...(pin ? { pin } : {}) })
+        return true
+      }
+      await op('note_add', {
+        projectId, itemId: session.itemId, body: trimmed, revisionId: session.revisionId,
+        ...(session.frame !== undefined ? { frame: session.frame } : {}),
+        ...(session.reviewId && !session.locked ? { reviewId: session.reviewId } : {}),
+        ...(pin ? { pin } : {}), sketch: session.strokes,
+      })
+      return true
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not save the note.')
+      if (!sketchSession.current && currentView.current.itemId === session.itemId && currentView.current.revisionId === session.revisionId) {
+        session.active = true
+        sketchSession.current = session
+        setSketch(session.strokes)
+        setSketchNoteId(session.noteId)
+      }
+      return false
+    }
+  }
   useLayoutEffect(() => {
     if (!stage) return
     const measure = () => setStageSize({ width: stage.clientWidth, height: stage.clientHeight })
@@ -173,17 +304,17 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
     const handle = (event: KeyboardEvent) => {
       if (typing(event.target) || event.altKey || document.querySelector('[aria-modal="true"]')) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-        if (tool === 'mask' && mask.length) { event.preventDefault(); setMask(mask.slice(0, -1)) }
-        else if (tool === 'draw' && sketch.length) { event.preventDefault(); setSketch(sketch.slice(0, -1)) }
+        if (canEdit && activeTool === 'mask' && mask.length) { event.preventDefault(); setMask(mask.slice(0, -1)) }
+        else if (activeTool === 'draw' && sketch.length) { event.preventDefault(); undoStroke() }
         return
       }
       if (event.ctrlKey || event.metaKey) return
       if (event.key === ' ') { event.preventDefault(); setSpaceHeld(true); return }
       const actions: Record<string, () => void> = {
-        Escape: () => draft ? setDraft(null) : tool !== 'pin' ? setTool('pin') : onClose(), ArrowLeft: () => step(-1), ArrowRight: () => step(1),
+        Escape: () => draft ? setDraft(null) : activeTool !== 'draw' ? setTool('draw') : onClose(), ArrowLeft: () => step(-1), ArrowRight: () => step(1),
         '0': () => setZoom('fit'), '1': () => zoomAt(1), '+': () => stepZoom(1), '=': () => stepZoom(1), '-': () => stepZoom(-1),
-        n: () => setNoteFocus(true), p: () => setTool('pin'), d: () => setTool('draw'), m: () => setTool('mask'),
-        ...(tool === 'mask' && revision ? { e: () => setErasing(value => !value), '[': () => setBrush(value => Math.max(1, Math.round(value / 1.25))), ']': () => setBrush(value => Math.min(maxBrush(revision), Math.max(value + 1, Math.round(value * 1.25)))) } : {}),
+        n: () => setNoteFocus(true), d: () => setTool('draw'), p: () => setTool('pin'), ...(canEdit ? { m: () => setTool('mask') } : {}),
+        ...(canEdit && activeTool === 'mask' && revision ? { e: () => setErasing(value => !value), '[': () => setBrush(value => Math.max(1, Math.round(value / 1.25))), ']': () => setBrush(value => Math.min(maxBrush(revision), Math.max(value + 1, Math.round(value * 1.25)))) } : {}),
         ...(decidable && review && !review.completed ? { a: () => void decide('accepted'), u: () => void decide('unreviewed'), ...(review.mode === 'contest' ? {} : { c: () => void decide('needs_changes'), r: () => void decide('rejected') }) } : {}),
       }
       const action = actions[event.key.length === 1 ? event.key.toLowerCase() : event.key]
@@ -209,11 +340,13 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
     } finally { setExporting(false) }
   }
   const endPan = () => { pan.current = null; setPanning(false) }
-  const hint = tool === 'draw' ? 'Draw for the next note · Ctrl+Z undo · Esc done'
-    : tool === 'mask' ? 'Paint the area to edit · Shift+drag box · E erase · [ ] brush · Ctrl+Z undo'
+  const hint = activeTool === 'mask' ? 'Paint the area to edit · Shift+drag box · E erase · [ ] brush · Ctrl+Z undo'
     : entry && viewingId !== entry.revisionId ? 'Not the reviewed version · decisions apply to the reviewed one'
-    : decidable && !review?.completed ? (review?.mode === 'contest' ? 'A pick · U clear · N note' : 'A accept · C needs changes · R reject · N note')
-    : entry && !decidable ? 'Reference · N note · click or drag to pin' : 'N note · click or drag to pin'
+    : decidable && !review?.completed ? (review?.mode === 'contest'
+      ? (activeTool === 'draw' ? 'Draw saves automatically · A pick · U clear · N note' : 'Click or drag to pin · A pick · U clear · N note')
+      : (activeTool === 'draw' ? 'Draw saves automatically · A accept · C needs changes · R reject · N note' : 'Click or drag to pin · A accept · C needs changes · R reject · N note'))
+    : entry && !decidable ? (activeTool === 'draw' ? 'Reference · Draw saves automatically · N note' : 'Reference · N note · click or drag to pin')
+    : activeTool === 'draw' ? 'Draw saves automatically · Ctrl+Z undo · N note' : 'N note · click or drag to pin'
 
   return <div className="item-viewer" role="dialog" aria-label={`Viewing ${summary.name}`}>
     <header className="viewer-header">
@@ -244,16 +377,16 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
             <button className={zoom === 1 ? 'active' : ''} onClick={() => zoomAt(1)} title="Actual size (1)">1:1</button>
           </span>
           <span className="segmented" role="group" aria-label="Tool">
-            <button className={tool === 'pin' ? 'active' : ''} onClick={() => setTool('pin')} title="Pin a point or region for a note (P)"><Icon name="dot" /> Pin</button>
-            <button className={tool === 'draw' ? 'active' : ''} onClick={() => setTool('draw')} title="Draw on the image for a note (D)"><Icon name="edit" /> Draw</button>
-            <button className={tool === 'mask' ? 'active' : ''} onClick={() => setTool('mask')} title="Paint the area an edit should change (M)"><Icon name="spark" /> Mask</button>
+            <button className={activeTool === 'draw' ? 'active' : ''} onClick={() => setTool('draw')} title="Draw on the image (D)"><Icon name="edit" /> Draw</button>
+            <button className={activeTool === 'pin' ? 'active' : ''} onClick={() => setTool('pin')} title="Pin a point or region for a note (P)"><Icon name="dot" /> Pin</button>
+            {canEdit && <button className={activeTool === 'mask' ? 'active' : ''} onClick={() => setTool('mask')} title="Paint the area an edit should change (M)"><Icon name="spark" /> Mask</button>}
           </span>
-          {tool === 'draw' && <span className="tool-options" role="group" aria-label="Drawing">
+          {activeTool === 'draw' && <span className="tool-options" role="group" aria-label="Drawing">
             {PEN_COLORS.map(color => <button key={color} className={`swatch${preferences.penColor === color ? ' active' : ''}`} style={{ background: color }} onClick={() => setPreferences(value => ({ ...value, penColor: color }))} aria-label={`Pen color ${color}`} title={color} />)}
-            <button className="icon-button" disabled={!sketch.length} onClick={() => setSketch(sketch.slice(0, -1))} aria-label="Undo line" title="Undo line (Ctrl+Z)"><Icon name="undo" /></button>
-            <button className="text-button" disabled={!sketch.length} onClick={() => setSketch([])}>Clear</button>
+            <button className="icon-button" disabled={!sketch.length} onClick={undoStroke} aria-label="Undo line" title="Undo line (Ctrl+Z)"><Icon name="undo" /></button>
+            <button className="text-button" disabled={!sketch.length} onClick={clearSketch}>Clear</button>
           </span>}
-          {tool === 'mask' && revision && <span className="tool-options" role="group" aria-label="Mask">
+          {canEdit && activeTool === 'mask' && revision && <span className="tool-options" role="group" aria-label="Mask">
             <span className="segmented">
               <button className={!erasing ? 'active' : ''} onClick={() => setErasing(false)} title="Paint the area to edit">Paint</button>
               <button className={erasing ? 'active' : ''} onClick={() => setErasing(true)} title="Erase painted area (E)">Erase</button>
@@ -269,10 +402,10 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
           <span className="toolbar-hint">{hint}</span>
         </div>
         {animation.enabled && revision && <div className="playback-bar" aria-label="Animation playback">
-          <button className="secondary-button" disabled={animation.frame === undefined || playbackLocked} onClick={animation.playing ? animation.pause : animation.play}>{animation.playing ? 'Pause' : 'Play'}</button>
-          <button className="text-button" aria-label="Previous frame" disabled={!animation.frame || playbackLocked} onClick={() => animation.seek(animation.frame! - 1)}>‹</button>
-          <input type="range" aria-label="Review frame" min={0} max={revision.frames - 1} value={animation.frame ?? 0} disabled={animation.frame === undefined || playbackLocked} onChange={event => animation.seek(Number(event.target.value))} />
-          <button className="text-button" aria-label="Next frame" disabled={animation.frame === undefined || animation.frame >= revision.frames - 1 || playbackLocked} onClick={() => animation.seek(animation.frame! + 1)}>›</button>
+          <button className="secondary-button" disabled={animation.frame === undefined || playbackLocked} onClick={() => { if (animation.playing) animation.pause(); else { detachSketch(); animation.play() } }}>{animation.playing ? 'Pause' : 'Play'}</button>
+          <button className="text-button" aria-label="Previous frame" disabled={!animation.frame || playbackLocked} onClick={() => { detachSketch(); animation.seek(animation.frame! - 1) }}>‹</button>
+          <input type="range" aria-label="Review frame" min={0} max={revision.frames - 1} value={animation.frame ?? 0} disabled={animation.frame === undefined || playbackLocked} onChange={event => { detachSketch(); animation.seek(Number(event.target.value)) }} />
+          <button className="text-button" aria-label="Next frame" disabled={animation.frame === undefined || animation.frame >= revision.frames - 1 || playbackLocked} onClick={() => { detachSketch(); animation.seek(animation.frame! + 1) }}>›</button>
           <span>Frame {animation.frame === undefined ? '…' : animation.frame + 1} / {revision.frames}</span>
         </div>}
         <div ref={setStage} className={`viewer-stage backdrop-${preferences.backdrop}${spaceHeld || panning ? ' stage-pan' : ''}${panning ? ' stage-panning' : ''}`}
@@ -287,18 +420,22 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
           onPointerUp={endPan} onPointerCancel={endPan} onMouseDown={event => { if (event.button === 1) event.preventDefault() }}>
           {revision && scale > 0 && <div onPointerDownCapture={() => animation.pause()} ref={canvas} className="viewer-canvas" style={{ width: revision.width * scale, height: revision.height * scale }}>
             {animation.enabled ? <canvas ref={animation.setCanvas} aria-label={summary.name} className={preferences.pixelated ? 'pixelated' : ''} /> : <img key={revision.id} src={window.pixel.mediaUrl(`original/${revision.id}`)} alt={summary.name} draggable={false} className={preferences.pixelated ? 'pixelated' : ''} />}
-            {item && (!animation.enabled || animation.frame !== undefined) && <MarkLayer frame={animation.frame} revision={revision} revisions={item.revisions} notes={item.notes} tool={tool} scale={scale} draft={draft} sketch={sketch} mask={mask}
+            {item && (!animation.enabled || animation.frame !== undefined) && <MarkLayer frame={animation.frame} revision={revision} revisions={item.revisions} notes={item.notes} tool={activeTool} scale={scale} draft={draft} sketch={sketch} sketchNoteId={sketchNoteId} mask={canEdit ? mask : []}
               penColor={preferences.penColor} brush={brush} erasing={erasing} activeNoteId={activeNoteId}
-              onDraft={pin => { setDraft(pin); setNoteFocus(true) }} onStroke={stroke => { setSketch(value => [...value, stroke]); setNoteFocus(true) }}
+              onDraft={pin => { setDraft(pin); setNoteFocus(true) }} onStroke={addStroke}
               onMask={shape => setMask(value => [...value, shape])} onActivate={activateNote} />}
           </div>}
         </div>
       </div>
       <aside className="viewer-side">
         {item && revision ? <>
-          <NotesPanel key={revision.id} ref={composer} frame={animation.enabled ? animation.frame : undefined} loadingFrame={animation.enabled && animation.frame === undefined} onCompose={animation.pause} projectId={projectId} item={item} revisionId={revision.id} reviewId={entry && revision.id === entry.revisionId ? review?.id : undefined} locked={review?.completed} draft={draft} sketch={sketch} activeNoteId={activeNoteId}
-            onClearDraft={() => setDraft(null)} onClearSketch={() => setSketch([])} onActivate={activateNote} onError={onError} />
-          <EditPanel projectId={projectId} item={item} revision={revision} mask={mask} onPaintMask={() => setTool('mask')} onClearMask={() => setMask([])} onView={setViewingId} onError={onError} />
+          {entry?.note && <section className="viewer-section review-entry-note">
+            <h3>Review note</h3>
+            <p>{entry.note}</p>
+          </section>}
+          <NotesPanel key={revision.id} ref={composer} frame={animation.enabled ? animation.frame : undefined} loadingFrame={animation.enabled && animation.frame === undefined} onCompose={animation.pause} projectId={projectId} item={item} revisionId={revision.id} reviewId={entry && revision.id === entry.revisionId ? review?.id : undefined} locked={review?.completed} draft={draft} sketch={sketch} sketchNoteId={sketchNoteId} activeNoteId={activeNoteId}
+            onClearDraft={() => setDraft(null)} onClearSketch={clearSketch} onFinishSketch={finishSketch} onDetachNote={id => { if (sketchSession.current?.noteId === id) detachSketch() }} onActivate={activateNote} onError={onError} />
+          {canEdit && <EditPanel projectId={projectId} item={item} revision={revision} mask={mask} onPaintMask={() => setTool('mask')} onClearMask={() => setMask([])} onView={setViewingId} onError={onError} />}
           <section className="viewer-section">
             <h3>Versions <span>{item.revisions.length}</span></h3>
             <div className="revision-strip">

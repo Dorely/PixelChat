@@ -14,8 +14,8 @@ export function Thumbnail({ revisionId, alt }: { revisionId: string; alt: string
   return <img className="thumb-image" src={window.pixel.mediaUrl(`thumb/${revisionId}`)} alt={alt} loading="lazy" decoding="async" draggable={false} />
 }
 
-/** What a review shows on a card: the entry's exact version and its decision, decidable in place unless locked. */
-export interface CardReview { version: RevisionMeta; decision: Decision; mode: ReviewMode; reference: boolean; openNotes: number; newerVersions: number; locked: boolean; onDecide: (decision: Decision) => void }
+/** What a review shows on a card: the entry's exact version, optional review note, and decision, decidable in place unless locked. */
+export interface CardReview { version: RevisionMeta; note: string; decision: Decision; mode: ReviewMode; reference: boolean; openNotes: number; newerVersions: number; locked: boolean; onDecide: (decision: Decision) => void }
 
 /** Grid card for an item, or for one reviewed version of it. */
 export default function ItemCard({ item, review, onOpen }: { item: ItemSummary; review?: CardReview; onOpen: () => void }) {
@@ -33,7 +33,7 @@ export default function ItemCard({ item, review, onOpen }: { item: ItemSummary; 
   return <div className={`item-card${decision ? ` decision-${decision}` : ''}`}>
     <button className="item-open" onClick={onOpen} title={item.sourcePath ?? item.name}>
       <span className="item-thumb checker"><Thumbnail revisionId={version.id} alt={item.name} /></span>
-      <span className="item-copy"><strong>{item.name}</strong><small>{version.width}×{version.height} · {version.format}{version.frames > 1 ? ` · ${version.frames} frames` : ''}</small></span>
+      <span className="item-copy"><strong>{item.name}</strong><small>{version.width}×{version.height} · {version.format}{version.frames > 1 ? ` · ${version.frames} frames` : ''}</small>{review?.note && <p className="card-review-note" title={review.note}>{review.note}</p>}</span>
     </button>
     {badges.length > 0 && <span className="item-badges">{badges}</span>}
     {review && !review.reference && <span className="card-decisions" role="group" aria-label={`Decision for ${item.name}`}>

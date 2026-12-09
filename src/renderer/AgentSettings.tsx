@@ -23,7 +23,7 @@ export default function AgentSettings() {
   }
   return <section className="settings-provider agent-settings">
     <header><strong>Agent integration</strong></header>
-    <p>Lets Codex, Claude Code, or Antigravity review, edit, and export art through the bundled CLI, which starts PixelChat when an agent needs it.</p>
+    <p>Lets Codex, Claude Code, or Antigravity review, annotate, and export art through the bundled CLI, which starts PixelChat when an agent needs it.</p>
     <label>Scope<select className="filter-select" value={scope} onChange={event => setScope(event.target.value as typeof scope)}><option value="project">This project directory</option><option value="user">Harness-wide for this user</option></select></label>
     {scope === 'project' && <label>Project directory<span className="model-row"><input aria-label="Integration project directory" value={project} onChange={event => setProject(event.target.value)} placeholder="Absolute project directory" /><button className="secondary-button" onClick={() => void window.pixel.chooseDirectory().then(path => { if (path) setProject(path) })}><Icon name="folder" /> Browse</button></span></label>}
     <label>Custom skills directory (optional)<input value={directory} onChange={event => setDirectory(event.target.value)} placeholder="Absolute skills parent directory" /></label>

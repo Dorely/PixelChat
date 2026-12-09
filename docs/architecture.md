@@ -59,7 +59,7 @@ library as the desktop app.
 
 ## Persistence
 
-Schema version 8 holds `settings`, `projects`, `sessions`, `sources`, `items`,
+Schema version 9 holds `settings`, `projects`, `sessions`, `sources`, `items`,
 `revisions`, `activity`, `reviews`, `review_entries`, `notes`, `jobs`, and the chat tables
 `messages`, `chat_history`, and `tool_calls`; migrations run in order, and project and
 session deletion cascade. A `Default` project is created
@@ -115,8 +115,10 @@ are never modified by import or removal.
 
 ## Reviews and notes
 
-A **review** is an ordered set of exact versions with a title, optional instructions, and
-a status (`active` or `completed`). Each entry is one revision and carries a decision
+A **review** is an ordered set of exact versions with a title, optional review-level instructions,
+and a status (`active` or `completed`). Each entry is one revision and carries an optional
+per-entry review `note` (schema 9, set via `entryNotes` on `review_create` and `review_update`,
+visible beside the image in the viewer and previewed on review cards) and a decision
 (`unreviewed`, `accepted`, `needs_changes`, `rejected`) with who decided it and when; the
 decision belongs to those bytes. A newer version of the item never inherits it: it is a
 separate entry, added on purpose (`addItemIds` or `addRevisionIds`), that starts
@@ -124,10 +126,10 @@ unreviewed, and entries report how many newer versions their item has. Reviews a
 from item ids (their selected versions), revision ids, or a `search_items` filter (up to
 5000).
 
-Every review change increments its `revision`. Title, instructions, entry changes,
+Every review change increments its `revision`. Title, instructions, entry notes, entry changes,
 completion, and reopening require `expectedRevision` and fail with `REVISION_CONFLICT`
 when it is out of date. Decisions do not, because each one targets a single entry.
-Completing freezes the review: decisions, entries, and new review notes are refused until
+Completing freezes the review: decisions, entries, entry notes, and new review notes are refused until
 it is reopened, and items it shows (or sources holding them) cannot be deleted. Replies and
 resolution stay open so agents can answer after completion. Deleting a review keeps its
 notes on their items.
@@ -146,8 +148,10 @@ the revision must be one of the review's entries (by default the item's entry th
 review shows the threads on its entries' versions. Root notes may
 carry a pin in that revision's pixels: a point `{x, y}` or a box `{x, y, width, height}`,
 rounded and clamped to the image, and a drawing (`sketch`, schema 6): freehand strokes of
-flat `x, y` points with a width and a color, clamped to the image. Replies hang off a root
-(replies to replies attach to the root) and carry neither. Root notes are resolved or reopened by either side; agents may
+flat `x, y` points with a width and a color, clamped to the image. A root note with a
+`sketch` may have an empty `body` (`""`), allowing standalone drawings without text. Replies
+hang off a root (replies to replies attach to the root), require a non-empty body, and carry
+neither pins nor drawings. Root notes are resolved or reopened by either side; agents may
 edit or delete only their own notes. Item summaries count open root notes, and
 `search_items` filters by `open_notes`.
 
@@ -172,11 +176,17 @@ SVG in image pixels) over it. It opens at Fit, which scales the art up or down t
 (measured with a `ResizeObserver`). Ctrl+wheel zooms smoothly around the cursor (a native
 non-passive listener; the image point under the cursor is kept by adjusting the scroll in a
 layout effect); the buttons and `+`/`-` step through presets, `0` fits, `1` is 1:1, and
-displayed edges stay under 32768 pixels. Middle-drag or Space+drag pans. Tools: Pin (P;
-click a point, drag a box), Draw (D; freehand lines for the next note, in a chosen color,
-3 screen pixels wide at the zoom drawn), and Mask (M; paint the edit area with a brush,
-Shift+drag a box, E erase, `[`/`]` brush size). Ctrl+Z undoes the last stroke; Escape leaves
-a tool. The drawing and mask belong to the viewed version and are cleared when it changes.
+displayed edges stay under 32768 pixels. Middle-drag or Space+drag pans. Tools: Draw (D,
+default; freehand lines in a chosen color, 3 screen pixels wide at the zoom drawn, saved
+immediately into a drawing note so strokes persist even without text; typing a note attaches
+text to that drawing, and navigating, scrubbing, deciding, or closing keeps it saved), Pin
+(P; click a point, drag a box), and, in the Library viewer only, Mask (M; paint the edit area
+with a brush, Shift+drag a box, E erase, `[`/`]` brush size). Image editing (`EditPanel` and
+the Mask tool) is omitted inside reviews. Ctrl+Z undoes the last stroke; Escape clears a draft
+pin, returns to Draw from another tool, or closes the viewer. Active drawing sessions detach
+(keeping saved lines) when the version, item, or animation frame changes; the edit mask belongs
+to the viewed version and is cleared when it changes. When an entry carries a review note, it
+appears above Notes in the viewer sidebar and previews on its review card.
 Marks written against another revision are dashed and mapped proportionally. Review keys: A accept and advance, R reject and advance,
 C needs changes and focus the note composer, U clear, N note; they apply to the entry's
 version, and are off while another version of the item is shown. A contest has only A (pick,
@@ -242,9 +252,9 @@ when the source file no longer hashes to the synced revision or is missing, and
 `DESTINATION_EXISTS` for an existing destination; `force` overrides the last two.
 Exporting to the source makes the exported revision the synced one.
 
-In the viewer, the Edit panel runs the user's prompt on the viewed version, with the
-painted mask when one is set, can append open note threads (with pin or drawing-box
-coordinates) to the prompt, and lists the item's jobs.
+In the Library viewer (not inside reviews), the Edit panel runs the user's prompt on the
+viewed version, with the painted mask when one is set, can append open note threads (with
+pin or drawing-box coordinates) to the prompt, and lists the item's jobs.
 Versions show the model and a prompt excerpt; "Export to source" appears while the item
 is pending export and asks before overwriting a changed or missing file.
 
@@ -285,13 +295,17 @@ The app publishes a token-authenticated local bridge (`bridge.ts`): a named pipe
 DPAPI-protected discovery on Windows, a Unix socket with owner-only discovery on Linux
 (`shared/discovery.ts`). The bundled CLI (`src/cli/index.ts`, built to `out/agent/cli.cjs`
 with a pinned Node runtime) forwards operations over it and serves them as a stdio MCP
-server with review and pending-export resources. The MCP server answers from its built-in
+server with review and pending-export resources. Image-generation and job operations
+(`generate_images`, `edit_image`, `jobs_get`, `job_cancel`) are excluded from the CLI tool
+catalog, MCP server, and local bridge (`AGENT_BRIDGE_EXCLUDED` in `operation-catalog.ts`)
+so external harness agents use their own generation/editing tools and import results into
+PixelChat for review. The MCP server answers from its built-in
 catalog at once and reaches (or starts) the app per call. `view_image` renders a revision for
 agent vision: flattened onto a chosen backdrop, enlarged by whole pixels or reduced to a
 bound, with open note pins and drawings drawn (outlined) and numbered; the result lists
 each mark's pin or drawing bounds. An animated version renders one chosen
-frame and reports the frame count. The skill and its references live in
-`resources/skill`; `shared/guidance.ts` embeds the same texts for the `guidance`
+frame and reports the frame count. The skill and its references (`workflow.md`, `library.md`)
+live in `resources/skill`; `shared/guidance.ts` embeds the same texts for the `guidance`
 operation and the installer. Antigravity and Codex share the project skill directory. Antigravity user installs use `~/.gemini/config/skills/pixelchat`. See [agent workbench](agent-workbench.md).
 
 ## Packaging and releases

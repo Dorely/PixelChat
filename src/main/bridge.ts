@@ -1,6 +1,7 @@
 import { createServer, type Socket } from 'node:net';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { prepareEndpoint, publishDiscovery, removeDiscovery } from '../shared/discovery';
+import { AGENT_BRIDGE_EXCLUDED } from '../shared/operation-catalog';
 import { WorkbenchError } from '../shared/workbench';
 import { operationError, type Operations } from './operations';
 
@@ -30,8 +31,9 @@ export async function startBridge(root: string, helper: string, operations: Oper
           const supplied = Buffer.from(typeof message.token === 'string' ? message.token : '');
           if (supplied.length !== token.length || !timingSafeEqual(supplied, Buffer.from(token))) throw new WorkbenchError('UNAUTHORIZED', 'Invalid local bridge authentication.');
           if (closing) throw new WorkbenchError('CLOSING', 'PixelChat is closing.');
-          // Authenticated: operations may wait for minutes (review, activity, and job waits).
+          // Authenticated: operations may wait for minutes (review and activity waits).
           socket.setTimeout(0);
+          if (typeof message.operation === 'string' && AGENT_BRIDGE_EXCLUDED.has(message.operation)) throw new WorkbenchError('UNKNOWN_OPERATION', 'Unknown workbench operation.');
           const result = await operations.call(message.operation, message.args ?? {});
           if (!socket.destroyed) socket.end(JSON.stringify({ ok: true, result }) + '\n');
         } catch (e) { if (!socket.destroyed) socket.end(JSON.stringify(operationError(e)) + '\n'); }
