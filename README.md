@@ -30,9 +30,9 @@ Install the PixelChat skill for Antigravity across your workspaces with `pixelch
 
 ## Reviewing motion
 
-Agents can import a GIF, animated WebP, MP4, or WebM and attach it as a review subject or reference (with optional per-item review notes). Open a clip to pause, scrub, or step through it. Draw is selected by default and saves lines automatically even without a written note, or switch to Pin to mark a region. Click a note's frame number to return to those pixels.
+Agents can import full-resolution MP4, WebM, MOV, GIF, or animated WebP clips and attach them as review subjects or references (with optional per-item review notes). Open a clip to play with audio (when present), adjust speed (`0.25×`–`2×`), pause (`K` or `Space` tap), scrub with timeline note markers, or step frame-by-frame (`,` / `.`). Draw is selected by default and saves lines automatically even without a written note, or switch to Pin to mark a region on the displayed frame. Click a note's frame label to return to those pixels.
 
-MP4 and WebM import requires `ffmpeg` on PixelChat's PATH with the libwebp encoder and `-fps_mode` support. PixelChat keeps the original file and prepares a silent visual preview for frame review. GIF and animated WebP work directly.
+MP4, WebM, and MOV import requires `ffmpeg` and `ffprobe` on PixelChat's PATH. PixelChat keeps the original bytes untouched, streams natively playable clips directly with Range seeking, and fast-transcodes non-native codecs to a WebM playback copy (preserving audio and alpha). GIF and animated WebP work directly.
 
 ## Development
 

@@ -3,6 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { WorkbenchError, type UiCommand, type UiOutcome } from '../shared/workbench';
 import type { UiPort } from './operations';
 
+/** Restores and raises the desktop window, working around Windows foreground focus locks. */
+export function bringWindowToFront(window: BrowserWindow) {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  if (process.platform === 'win32') {
+    window.setAlwaysOnTop(true);
+    try { window.moveTop(); window.focus(); }
+    finally { window.setAlwaysOnTop(false); }
+  } else {
+    window.moveTop();
+    window.focus();
+  }
+}
+
 /** Acknowledged navigation commands from operations to the one owning renderer. */
 export class RendererPort implements UiPort {
   private pending = new Map<string, { resolve(value: { status: 'opened' | 'offered' }): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
@@ -13,8 +27,12 @@ export class RendererPort implements UiPort {
     const pending = this.pending.get(id); if (!pending) return;
     clearTimeout(pending.timer); this.pending.delete(id);
     if ('error' in outcome) { pending.reject(new WorkbenchError('UI_FAILED', outcome.error)); return; }
-    // Only a target the window actually switched to brings it forward.
-    if (outcome.status === 'opened') { const window = this.window(); if (window && !window.isDestroyed()) { window.show(); window.focus(); } }
+    const window = this.window();
+    if (window && !window.isDestroyed()) {
+      // Only a target the window actually switched to brings it forward; offered targets flash the taskbar when unfocused.
+      if (outcome.status === 'opened') bringWindowToFront(window);
+      else if (!window.isFocused()) window.flashFrame(true);
+    }
     pending.resolve(outcome);
   }
   /** The renderer switches project and view itself, or only offers the target while the user is in another review. */

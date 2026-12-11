@@ -1,6 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve, sep, extname } from 'node:path';
+import { Readable } from 'node:stream';
 import type { UiCommand } from '../shared/workbench';
 import { operationError } from './operations';
 
@@ -47,11 +48,23 @@ export async function startBrowserHost(options: {
         request.on('close', () => { clients.delete(response); if (!clients.size) options.disconnected(); }); return;
       }
       if (url.pathname.startsWith('/media/')) {
-        if (request.method !== 'GET' || request.headers['sec-fetch-site'] !== 'same-origin') { response.writeHead(403); response.end(); return; }
+        if (!['GET', 'HEAD'].includes(request.method ?? '') || request.headers['sec-fetch-site'] !== 'same-origin') { response.writeHead(403); response.end(); return; }
+        let clientClosed = false;
+        response.on('close', () => { clientClosed = true; });
         const headers = new Headers(); if (request.headers.range) headers.set('range', request.headers.range);
-        const result = await options.media(new Request(`pixel-media://${url.pathname.slice(7)}`, { headers }));
-        response.writeHead(result.status, Object.fromEntries([...result.headers].filter(([key]) => key !== 'access-control-allow-origin')));
-        response.end(Buffer.from(await result.arrayBuffer())); return;
+        const result = await options.media(new Request(`pixel-media://${url.pathname.slice(7)}${url.search}`, { method: request.method, headers }));
+        if (clientClosed || response.destroyed) { void result.body?.cancel().catch(() => undefined); return; }
+        try {
+          response.writeHead(result.status, Object.fromEntries([...result.headers].filter(([key]) => key !== 'access-control-allow-origin')));
+        } catch (error) {
+          void result.body?.cancel().catch(() => undefined);
+          throw error;
+        }
+        if (!result.body || request.method === 'HEAD') { response.end(); return; }
+        const nodeStream = Readable.fromWeb(result.body as Parameters<typeof Readable.fromWeb>[0]);
+        nodeStream.on('error', () => { if (!response.destroyed) response.destroy(); });
+        response.on('close', () => { if (!nodeStream.destroyed) nodeStream.destroy(); });
+        nodeStream.pipe(response); return;
       }
       if (request.method !== 'GET' || (request.headers['sec-fetch-site'] && !['none', 'same-origin'].includes(String(request.headers['sec-fetch-site'])))) { response.writeHead(403); response.end(); return; }
       const path = resolve(directory, '.' + decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));

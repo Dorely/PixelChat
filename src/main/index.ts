@@ -1,13 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, safeStorage, screen, shell } from 'electron';
 import { join } from 'node:path';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, open, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { Store } from './store';
-import { MediaStore, MEDIA_TYPES } from './media';
+import { isVideoFormat, MediaStore, MEDIA_TYPES } from './media';
 import { Library } from './library';
 import { Operations, operationError } from './operations';
 import { idSchema } from '../shared/operation-catalog';
-import { RendererPort } from './ui-port';
+import { bringWindowToFront, RendererPort } from './ui-port';
 import { startBridge } from './bridge';
 import { installIntegration } from '../shared/install';
 import { installationSchema, WorkbenchError, type InstallationInput, type UiOutcome } from '../shared/workbench';
@@ -91,12 +91,12 @@ type Command = keyof typeof commandSchemas;
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (window && !window.isDestroyed()) { window.show(); window.focus(); } });
+  app.on('second-instance', () => { if (window && !window.isDestroyed()) bringWindowToFront(window); });
   void app.whenReady().then(async () => {
     const root = app.getPath('userData'); await mkdir(root, { recursive: true });
     diagnostics.record('app.started', { version: app.getVersion(), packaged: app.isPackaged });
     const db = new Store(join(root, 'library.sqlite'), changed); store = db;
-    const media = new MediaStore(root); await media.init();
+    const media = new MediaStore(root, diagnostics); await media.init();
     library = new Library(db, media);
     // Credentials live only in OS-protected storage under the profile, never in the database or logs.
     const secrets = new SecureStore({ directory: join(root, 'secrets'), encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(value), isAvailable: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text') });
@@ -161,16 +161,111 @@ else {
         throw new Error(`${safeError(error)}${reference ? `\nDiagnostic reference: ${reference}.` : ''}`);
       }
     };
-    /** `pixel-media://original/<revisionId>` and `pixel-media://thumb/<revisionId>`, scoped to the active project. */
+    const parseByteRange = (header: string, size: number): { start: number; end: number } | null => {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+      if (!match || (!match[1] && !match[2])) return null;
+      if (!match[1]) {
+        const suffix = Number(match[2]);
+        if (!Number.isFinite(suffix) || suffix <= 0) return null;
+        return { start: Math.max(0, size - suffix), end: size - 1 };
+      }
+      const start = Number(match[1]);
+      const end = match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= size) return null;
+      return { start, end };
+    };
+    const streamFileRange = (filePath: string, start: number, end: number) => {
+      let handle: Awaited<ReturnType<typeof open>> | null = null;
+      let reading: Promise<unknown> | null = null;
+      let cancelled = false;
+      let position = start;
+      const chunkSize = 64 * 1024;
+      const closeHandle = async () => {
+        cancelled = true;
+        if (reading) await reading.catch(() => undefined);
+        const h = handle; handle = null;
+        if (h) await h.close().catch(() => undefined);
+      };
+      return new ReadableStream<Uint8Array>({
+        async start() {
+          const opened = await open(filePath, 'r');
+          if (cancelled) { await opened.close().catch(() => undefined); return; }
+          handle = opened;
+        },
+        async pull(controller) {
+          if (cancelled || !handle || position > end) { await closeHandle(); if (!cancelled) controller.close(); return; }
+          const want = Math.min(chunkSize, end - position + 1);
+          const buffer = Buffer.allocUnsafe(want);
+          try {
+            const readPromise = handle.read(buffer, 0, want, position);
+            reading = readPromise;
+            const { bytesRead } = await readPromise;
+            reading = null;
+            if (cancelled) { await closeHandle(); return; }
+            if (bytesRead <= 0) { await closeHandle(); controller.close(); return; }
+            position += bytesRead;
+            controller.enqueue(new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead));
+            if (position > end) { await closeHandle(); controller.close(); }
+          } catch (error) {
+            reading = null;
+            await closeHandle();
+            if (!cancelled) controller.error(error);
+          }
+        },
+        async cancel() { await closeHandle(); },
+      });
+    };
+    /** `pixel-media://{original,thumb,playback,frames}/<revisionId>`, scoped to the active project with HTTP Range streaming. */
     const serveMedia = async (request: Request): Promise<Response> => {
       try {
+        if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405 });
         const url = new URL(request.url);
         const id = idSchema.safeParse(url.pathname.slice(1));
-        const revision = request.method === 'GET' && id.success ? db.revisionFile(id.data, db.activeProjectId()) : null;
-        if (!revision || !['original', 'thumb', 'playback'].includes(url.hostname)) return new Response(null, { status: 404 });
-        const original = url.hostname === 'original';
-        const bytes = original ? await media.read(revision.file) : await readFile(url.hostname === 'playback' ? media.playbackPath(id.data!) : media.thumbnailPath(id.data!));
-        return new Response(new Uint8Array(bytes), { headers: { 'content-type': original ? MEDIA_TYPES[revision.format] : 'image/webp', 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' } });
+        const revision = id.success ? db.revisionFile(id.data, db.activeProjectId()) : null;
+        if (!revision || !['original', 'thumb', 'playback', 'frames'].includes(url.hostname)) return new Response(null, { status: 404 });
+        if (url.hostname === 'frames') {
+          if (!isVideoFormat(revision.format)) return new Response(null, { status: 404 });
+          const payload = await media.videoTimingPayload({ id: id.data!, format: revision.format, hasAlpha: revision.hasAlpha, provenance: revision.provenance }, revision.file);
+          const body = JSON.stringify(payload);
+          return new Response(request.method === 'HEAD' ? null : body, {
+            status: 200,
+            headers: {
+              'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)),
+              'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff',
+            },
+          });
+        }
+        let filePath: string, contentType: string, cacheControl = 'private, max-age=31536000, immutable';
+        if (url.hostname === 'original') {
+          filePath = media.path(revision.file); contentType = MEDIA_TYPES[revision.format];
+        } else if (url.hostname === 'thumb') {
+          filePath = media.thumbnailPath(id.data!); contentType = 'image/webp';
+        } else {
+          if (!isVideoFormat(revision.format)) return new Response(null, { status: 404 });
+          if (url.searchParams.get('transcode') === '1') {
+            filePath = await media.ensureWebmPlayback(id.data!, revision.file, revision.format); contentType = 'video/webm';
+          } else if (await media.hasPlaybackWebm(id.data!)) {
+            filePath = media.playbackWebmPath(id.data!); contentType = 'video/webm'; cacheControl = 'private, no-cache';
+          } else {
+            filePath = media.path(revision.file); contentType = MEDIA_TYPES[revision.format]; cacheControl = 'private, no-cache';
+          }
+        }
+        const info = await stat(filePath);
+        const size = info.size;
+        const baseHeaders: Record<string, string> = {
+          'content-type': contentType, 'accept-ranges': 'bytes',
+          'cache-control': cacheControl, 'x-content-type-options': 'nosniff',
+        };
+        const rangeHeader = request.headers.get('range');
+        if (rangeHeader) {
+          const parsed = parseByteRange(rangeHeader, size);
+          if (!parsed) return new Response(null, { status: 416, headers: { ...baseHeaders, 'content-range': `bytes */${size}` } });
+          const length = parsed.end - parsed.start + 1;
+          const headers = { ...baseHeaders, 'content-range': `bytes ${parsed.start}-${parsed.end}/${size}`, 'content-length': String(length) };
+          return new Response(request.method === 'HEAD' ? null : streamFileRange(filePath, parsed.start, parsed.end), { status: 206, headers });
+        }
+        const headers = { ...baseHeaders, 'content-length': String(size) };
+        return new Response(request.method === 'HEAD' || size === 0 ? null : streamFileRange(filePath, 0, size - 1), { status: 200, headers });
       } catch { return new Response(null, { status: 404 }); }
     };
     protocol.handle('pixel-media', serveMedia);

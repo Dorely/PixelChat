@@ -1,4 +1,5 @@
 import type { Decision, ItemSummary, ReviewMode, RevisionMeta } from '../shared/types'
+import { formatDuration } from '../shared/video'
 
 export const DECISIONS: { id: Decision; label: string; key: string; badge: string }[] = [
   { id: 'accepted', label: 'Accept', key: 'A', badge: 'badge-accent' },
@@ -33,7 +34,7 @@ export default function ItemCard({ item, review, onOpen }: { item: ItemSummary; 
   return <div className={`item-card${decision ? ` decision-${decision}` : ''}`}>
     <button className="item-open" onClick={onOpen} title={item.sourcePath ?? item.name}>
       <span className="item-thumb checker"><Thumbnail revisionId={version.id} alt={item.name} /></span>
-      <span className="item-copy"><strong>{item.name}</strong><small>{version.width}×{version.height} · {version.format}{version.frames > 1 ? ` · ${version.frames} frames` : ''}</small>{review?.note && <p className="card-review-note" title={review.note}>{review.note}</p>}</span>
+      <span className="item-copy"><strong>{item.name}</strong><small>{version.width}×{version.height} · {version.format}{version.duration ? ` · ${formatDuration(version.duration)}` : version.frames > 1 ? ` · ${version.frames} frames` : ''}</small>{review?.note && <p className="card-review-note" title={review.note}>{review.note}</p>}</span>
     </button>
     {badges.length > 0 && <span className="item-badges">{badges}</span>}
     {review && !review.reference && <span className="card-decisions" role="group" aria-label={`Decision for ${item.name}`}>

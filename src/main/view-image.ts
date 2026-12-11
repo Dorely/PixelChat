@@ -3,6 +3,7 @@ import { WorkbenchError } from '../shared/workbench';
 import type { MediaStore } from './media';
 import type { Store } from './store';
 import { strokeBounds, strokeStart } from '../shared/marks';
+import { frameStartTime, isVideoFormat } from '../shared/video';
 
 /** Small art is enlarged with whole-pixel scaling so a model can see it; large art is reduced. */
 const MIN_VIEW_EDGE = 512;
@@ -60,8 +61,17 @@ export async function viewImage(store: Store, media: MediaStore, projectId: stri
       + `<text x="${labelX}" y="${labelY + 5}" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" font-weight="700" fill="#000">${escapeXml(String(number))}</text>`;
   });
 
-  const path = revision.format === 'mp4' || revision.format === 'webm' ? media.playbackPath(revision.id) : media.path(file.file);
-  let image = sharp(path, { page: options.frame }).resize(width, height, { fit: 'fill', kernel: scale >= 1 ? 'nearest' : 'lanczos3' }).flatten({ background: options.background });
+  let image: sharp.Sharp;
+  let videoInfo: { fps: number; duration: number; timestamp: number } | null = null;
+  if (isVideoFormat(revision.format)) {
+    const timing = await media.videoFrameTiming(revision, file.file);
+    const framePng = await media.extractVideoFrame(media.path(file.file), options.frame, timing);
+    const timestamp = +frameStartTime(options.frame, timing.fps, timing.pts, timing.startOffset).toFixed(3);
+    videoInfo = { fps: timing.fps, duration: timing.duration, timestamp };
+    image = sharp(framePng).resize(width, height, { fit: 'fill', kernel: scale >= 1 ? 'nearest' : 'lanczos3' }).flatten({ background: options.background });
+  } else {
+    image = sharp(media.path(file.file), { page: options.frame }).resize(width, height, { fit: 'fill', kernel: scale >= 1 ? 'nearest' : 'lanczos3' }).flatten({ background: options.background });
+  }
   if (marks.length) {
     // Resize and flatten first so pins are drawn over final pixels at the output scale.
     image = sharp(await image.png().toBuffer()).composite([{ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${marks.join('')}</svg>`) }]);
@@ -69,7 +79,9 @@ export async function viewImage(store: Store, media: MediaStore, projectId: stri
   const data = await image.png().toBuffer();
   return {
     media: { type: 'image', data: data.toString('base64'), mimeType: 'image/png' },
-    itemId, revisionId: revision.id, selected: revision.id === item.selectedRevisionId, width: revision.width, height: revision.height, frame: options.frame, frames: revision.frames, scale, viewWidth: width, viewHeight: height,
+    itemId, revisionId: revision.id, selected: revision.id === item.selectedRevisionId, width: revision.width, height: revision.height, frame: options.frame, frames: revision.frames,
+    ...(videoInfo ? { fps: videoInfo.fps, duration: videoInfo.duration, timestamp: videoInfo.timestamp } : {}),
+    scale, viewWidth: width, viewHeight: height,
     background: options.background, alpha: !revision.hasAlpha ? 'none' : revision.opaque ? 'channel, fully opaque' : 'transparent pixels shown as the background',
     pins,
   };

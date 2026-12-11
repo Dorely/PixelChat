@@ -205,9 +205,14 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .viewer-stage { position: relative; display: flex; flex: 1; min-height: 0; overflow: auto; padding: 24px; }
 /* The canvas is the drawn image's exact size; auto margins center it until it outgrows the stage, then it scrolls. */
 .viewer-canvas { position: relative; flex: none; margin: auto; }
-.playback-bar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-.playback-bar input { flex: 1; min-width: 40px; }
-.viewer-canvas canvas, .viewer-canvas img { display: block; width: 100%; height: 100%; user-select: none; }
+.playback-bar { display: flex; flex-shrink: 0; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.playback-bar .text-button { min-width: 24px; height: 28px; font-size: 16px; line-height: 1; }
+.scrubber-wrap { position: relative; display: flex; flex: 1; align-items: center; min-width: 60px; }
+.scrubber-wrap input { width: 100%; margin: 0; }
+.scrubber-mark { position: absolute; bottom: -2px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--accent); pointer-events: none; }
+.playback-time { color: var(--muted); font: 12px var(--font-mono); white-space: nowrap; }
+.playback-rate { height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text-2); background: var(--surface); font: 12px/1 var(--font-mono); }
+.viewer-canvas canvas, .viewer-canvas img, .viewer-canvas video { display: block; width: 100%; height: 100%; user-select: none; }
 .stage-pan .mark-layer { cursor: grab; }
 .stage-panning .mark-layer { cursor: grabbing; }
 .tool-options { display: inline-flex; align-items: center; gap: 6px; }

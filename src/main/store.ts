@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { WorkbenchError } from '../shared/workbench';
 import type { ActivityEntry, Stroke, Decision, ImageJob, ImageJobInput, Item, ItemSearchResult, ItemStatusFilter, ItemSummary, Note, NoteThread, Origin, Pin, Project, Review, ReviewEntry, ReviewMode, ReviewStatus, ReviewSummary, Revision, RevisionOrigin, ScanReport, Session, Source, TitleSource } from '../shared/types';
+import { isVideoFormat, videoMeta } from '../shared/video';
 
 const SCHEMA_VERSION = 9;
 const ACTIVE_PROJECT_KEY = 'project-active';
@@ -12,9 +13,24 @@ export const now = () => new Date().toISOString();
 type Row = Record<string, any>;
 const project = (r: Row): Project => ({ id: r.id, name: r.name, createdAt: r.created_at, updatedAt: r.updated_at });
 const session = (r: Row): Session => ({ id: r.id, projectId: r.project_id, title: r.title, titleSource: r.title_source, createdAt: r.created_at, updatedAt: r.updated_at });
-const revision = (r: Row): Revision => ({ id: r.id, itemId: r.item_id, parentId: r.parent_id, origin: r.origin, sha256: r.sha256, bytes: r.bytes, width: r.width, height: r.height, frames: r.frames, format: r.format, hasAlpha: !!r.has_alpha, opaque: !!r.opaque, provenance: JSON.parse(r.provenance), createdAt: r.created_at });
+const videoSummary = (format: Revision['format'], rawProvenance: string | undefined) => {
+  if (!isVideoFormat(format) || !rawProvenance) return {};
+  try {
+    const meta = videoMeta(JSON.parse(rawProvenance));
+    return meta ? { duration: meta.duration, fps: meta.fps, hasAudio: meta.hasAudio } : {};
+  } catch { return {}; }
+};
+const revision = (r: Row): Revision => {
+  const provenance = JSON.parse(r.provenance);
+  const meta = isVideoFormat(r.format) ? videoMeta(provenance) : null;
+  return {
+    id: r.id, itemId: r.item_id, parentId: r.parent_id, origin: r.origin, sha256: r.sha256, bytes: r.bytes,
+    width: r.width, height: r.height, frames: r.frames, ...(meta ? { duration: meta.duration, fps: meta.fps, hasAudio: meta.hasAudio } : {}),
+    format: r.format, hasAlpha: !!r.has_alpha, opaque: !!r.opaque, provenance, createdAt: r.created_at,
+  };
+};
 const OPEN_NOTE = 'n.item_id = i.id AND n.parent_id IS NULL AND n.resolved_at IS NULL';
-const ITEM_COLUMNS = `i.*, r.origin AS r_origin, r.width AS r_width, r.height AS r_height, r.frames AS r_frames, r.format AS r_format, r.has_alpha AS r_has_alpha, r.opaque AS r_opaque, r.created_at AS r_created_at,
+const ITEM_COLUMNS = `i.*, r.origin AS r_origin, r.width AS r_width, r.height AS r_height, r.frames AS r_frames, r.format AS r_format, r.has_alpha AS r_has_alpha, r.opaque AS r_opaque, r.provenance AS r_provenance, r.created_at AS r_created_at,
   (SELECT COUNT(*) FROM notes n WHERE ${OPEN_NOTE}) AS open_notes`;
 const ITEM_FROM = 'FROM items i JOIN revisions r ON r.id = i.selected_revision_id';
 const ITEM_SELECT = `SELECT ${ITEM_COLUMNS} ${ITEM_FROM}`;
@@ -23,7 +39,7 @@ const itemSummary = (r: Row): ItemSummary => ({
   id: r.id, projectId: r.project_id, sourceId: r.source_id, sourcePath: r.source_path, name: r.name, collection: r.collection,
   description: r.description, tags: JSON.parse(r.tags), syncedRevisionId: r.synced_revision_id, selectedRevisionId: r.selected_revision_id,
   pendingExport: !!r.source_id && r.selected_revision_id !== r.synced_revision_id, missing: !!r.missing, openNotes: r.open_notes,
-  selected: { id: r.selected_revision_id, origin: r.r_origin, width: r.r_width, height: r.r_height, frames: r.r_frames, format: r.r_format, hasAlpha: !!r.r_has_alpha, opaque: !!r.r_opaque, createdAt: r.r_created_at },
+  selected: { id: r.selected_revision_id, origin: r.r_origin, width: r.r_width, height: r.r_height, frames: r.r_frames, ...videoSummary(r.r_format, r.r_provenance), format: r.r_format, hasAlpha: !!r.r_has_alpha, opaque: !!r.r_opaque, createdAt: r.r_created_at },
   createdAt: r.created_at, updatedAt: r.updated_at,
 });
 const note = (r: Row): Note => ({
@@ -407,13 +423,13 @@ export class Store {
   review(id: string, projectId: string, filter: { decision?: Decision; includeResolved?: boolean } = {}): Review {
     const summary = this.reviewSummary(id, projectId);
     const entries = (this.db.prepare(`SELECT ${ITEM_COLUMNS}, x.revision_id AS x_revision_id, x.role AS x_role, x.position AS x_position, x.note AS x_note, x.decision AS x_decision, x.decided_at AS x_decided_at, x.decided_by AS x_decided_by,
-      e.origin AS e_origin, e.width AS e_width, e.height AS e_height, e.frames AS e_frames, e.format AS e_format, e.has_alpha AS e_has_alpha, e.opaque AS e_opaque, e.created_at AS e_created_at,
+      e.origin AS e_origin, e.width AS e_width, e.height AS e_height, e.frames AS e_frames, e.format AS e_format, e.has_alpha AS e_has_alpha, e.opaque AS e_opaque, e.provenance AS e_provenance, e.created_at AS e_created_at,
       (SELECT COUNT(*) FROM revisions later WHERE later.item_id = i.id AND later.created_at > e.created_at) AS x_newer,
       (SELECT COUNT(*) FROM notes n WHERE n.revision_id = x.revision_id AND n.parent_id IS NULL AND n.resolved_at IS NULL) AS x_open_notes
       ${ITEM_FROM} JOIN review_entries x ON x.item_id = i.id JOIN revisions e ON e.id = x.revision_id WHERE x.review_id = ? ORDER BY x.role DESC, x.position`).all(id) as Row[])
       .map((r): ReviewEntry => ({
         revisionId: r.x_revision_id, itemId: r.id, role: r.x_role, position: r.x_position, note: r.x_note, decision: r.x_decision, decidedAt: r.x_decided_at, decidedBy: r.x_decided_by,
-        revision: { id: r.x_revision_id, origin: r.e_origin, width: r.e_width, height: r.e_height, frames: r.e_frames, format: r.e_format, hasAlpha: !!r.e_has_alpha, opaque: !!r.e_opaque, createdAt: r.e_created_at },
+        revision: { id: r.x_revision_id, origin: r.e_origin, width: r.e_width, height: r.e_height, frames: r.e_frames, ...videoSummary(r.e_format, r.e_provenance), format: r.e_format, hasAlpha: !!r.e_has_alpha, opaque: !!r.e_opaque, createdAt: r.e_created_at },
         newerVersions: r.x_newer, openNotes: r.x_open_notes, item: itemSummary(r),
       }))
       .filter(entry => !filter.decision || entry.decision === filter.decision);
@@ -607,7 +623,7 @@ export class Store {
       throw new WorkbenchError('INVALID_ARGUMENTS', 'That version is not in the review.');
     const version = item.revisions.find(entry => entry.id === revisionId);
     if (!version) throw new WorkbenchError('NOT_FOUND', 'Revision not found on this item.');
-    if (input.frame !== undefined && version.frames === 1 && version.format !== 'mp4' && version.format !== 'webm') throw new WorkbenchError('INVALID_ARGUMENTS', 'Frame notes require an animation or video.');
+    if (input.frame !== undefined && version.frames === 1 && !isVideoFormat(version.format)) throw new WorkbenchError('INVALID_ARGUMENTS', 'Frame notes require an animation or video.');
     if (input.frame !== undefined && input.frame >= version.frames) throw new WorkbenchError('INVALID_ARGUMENTS', 'Frame is outside this version.');
     const pin = input.pin ? clampPin(input.pin, version.width, version.height) : null;
     const sketch = input.sketch ? clampSketch(input.sketch, version.width, version.height) : null;
@@ -718,8 +734,12 @@ export class Store {
   }
 
   /** Revision file and format, scoped to a project, for media serving. */
-  revisionFile(id: string, projectId: string): { file: string; format: Revision['format']; width: number; height: number } | null {
-    const row = this.db.prepare('SELECT r.file, r.format, r.width, r.height FROM revisions r JOIN items i ON i.id = r.item_id WHERE r.id=? AND i.project_id=?').get(id, projectId) as Row | undefined;
-    return row ? { file: row.file, format: row.format, width: row.width, height: row.height } : null;
+  revisionFile(id: string, projectId: string): { file: string; format: Revision['format']; width: number; height: number; hasAlpha: boolean; provenance: Record<string, unknown> } | null {
+    const row = this.db.prepare('SELECT r.file, r.format, r.width, r.height, r.has_alpha, r.provenance FROM revisions r JOIN items i ON i.id = r.item_id WHERE r.id=? AND i.project_id=?').get(id, projectId) as Row | undefined;
+    if (!row) return null;
+    return {
+      file: row.file, format: row.format, width: row.width, height: row.height, hasAlpha: !!row.has_alpha,
+      provenance: isVideoFormat(row.format) ? JSON.parse(row.provenance) : {},
+    };
   }
 }

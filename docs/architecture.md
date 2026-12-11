@@ -79,17 +79,32 @@ pointers to the selected and synced versions. A version's exact
 bytes live at `originals/<revisionId>.<ext>` under the profile, with a 384 px WebP
 thumbnail at `thumbnails/<revisionId>.webp`. Files are written to a `.partial` name and
 renamed into place. Width, height (of one frame), frame count, format, alpha presence, and
-whether any pixel is transparent come from sharp. Animated GIF and WebP versions are read
-with every frame, so transparency covers the whole animation and the thumbnail is an
-animated WebP that plays on cards; the viewer decodes the original with ImageDecoder and draws indexed frames on a canvas.
-MP4 and WebM retain their original bytes and use FFmpeg from PATH to create a losslessly encoded,
-visual-only WebP playback copy plus a still thumbnail. The reviewer and `view_image` inspect the same
-playback frames. The `playback` media route has the same active-project scope as `original` and `thumb`. Versions stored before schema 4 count as one frame. Provenance is stored as JSON
-per revision.
+whether any pixel is transparent come from sharp for images and animations, and from FFprobe/FFmpeg
+for videos. Animated GIF and WebP versions check opacity exhaustively across all frames in bounded
+page chunks (staying within sharp's pixel limits) and build an animated WebP thumbnail when small
+enough, falling back to a still frame-0 thumbnail for long/high-resolution animations; the viewer
+decodes the original with `ImageDecoder` and draws indexed frames on a canvas.
+MP4, WebM, and MOV retain their original bytes, probe exact display dimensions (accounting for
+rotation and SAR), frame count, FPS, duration, container start offset, audio, and packet timestamps
+with FFprobe (pinning explicit `-f mov`/`-f matroska` demuxers), inspect alpha videos exhaustively
+in one streaming FFmpeg pass, and extract a representative WebP thumbnail (downscaling before
+`thumbnail=n=...` to bound memory). Natively playable videos stream directly from the original
+through HTTP Range requests (`206 Partial Content`); non-native codecs (such as MOV, HEVC, ProRes,
+10-bit, or H.264/AAC on Linux) are fast-transcoded to a WebM playback copy (`thumbnails/<id>.playback.webm`)
+with `-fps_mode passthrough -enc_time_base demux` preserving audio, alpha, and VFR timestamps, and
+the viewer falls back to on-demand `?transcode=1` if `<video>` ever cannot decode an original.
+Canonical video timing (`fps`, `duration`, `startOffset`, `hasAudio`, and VFR `pts`, probed and
+cached on disk for VFR and legacy pre-v0.8 revisions) is served over `pixel-media://frames/<revisionId>`.
+The viewer plays videos in a native `<video>` element gated on both video load and timing readiness
+with exact frame seeking, timecode, playback speed (`0.25×`–`2×`), and audio mute/unmute; `view_image`
+extracts the matching exact frame directly from the original via FFmpeg.
+The `playback` and `frames` media routes share the same active-project scope as `original` and `thumb`.
+Versions stored before schema 4 count as one frame. Provenance is stored as JSON
+per revision (video revisions record `provenance.video` metadata).
 
 A **source** links a folder (absolute root, include and exclude globs over forward-slash
 relative paths, case-insensitive). Dot-folders such as `.godot` are skipped, and only
-PNG, WebP, JPEG, GIF, MP4, and WebM files are imported. Scans run in the background, four files at a
+PNG, WebP, JPEG, GIF, MP4, WebM, and MOV files are imported. Scans run in the background, four files at a
 time, and report progress through `sources_list`/`source_get`:
 
 - a new path creates an item whose collection is its folder;
@@ -107,9 +122,9 @@ which have no source to export to, or, with `itemId`, new versions in that item'
 Search uses `LIKE` over name, source path, description, and tags rather than FTS: the
 first libraries are a few thousand items, and the query is simple to replace later.
 
-Media is served by `pixel-media://original/<revisionId>` and
-`pixel-media://thumb/<revisionId>`, only for revisions in the active project, with
-immutable cache headers. The browser host maps `/media/...` to the same handler.
+Media is served by `pixel-media://{original,thumb,playback,frames}/<revisionId>`, only for revisions
+in the active project, streamed from disk with HTTP `Range` (`206 Partial Content`) support. The
+browser host maps `/media/...` (including query parameters) to the same streaming handler.
 Removing a source, item, or project deletes its stored copies; files in source folders
 are never modified by import or removal.
 
@@ -167,16 +182,18 @@ context beside the decision (notes allowed, never decided), set by `review_creat
 
 `ui_open` (and `review_create` with `open`) shows a review (optionally at one of its
 items) or a single item. The renderer owns the decision: with no review board open it
-switches project and view and acknowledges `opened`, and the main process brings the
-window forward. While the user is in a different review it leaves them there, shows an
-Open prompt for the target, and acknowledges `offered`.
+switches project and view and acknowledges `opened`, and the main process restores and raises the
+window (working around Windows foreground focus locks). While the user is in a different review it
+leaves them there, shows an Open prompt for the target, flashes the taskbar when unfocused, and
+acknowledges `offered`.
 
 The viewer draws the image on a canvas at the exact zoomed size, with a mark layer (one
 SVG in image pixels) over it. It opens at Fit, which scales the art up or down to the stage
 (measured with a `ResizeObserver`). Ctrl+wheel zooms smoothly around the cursor (a native
 non-passive listener; the image point under the cursor is kept by adjusting the scroll in a
 layout effect); the buttons and `+`/`-` step through presets, `0` fits, `1` is 1:1, and
-displayed edges stay under 32768 pixels. Middle-drag or Space+drag pans. Tools: Draw (D,
+displayed edges stay under 32768 pixels. Middle-drag or Space+drag pans; on animations and
+videos, `K` or a Space tap toggles playback and `,`/`.` steps one frame. Tools: Draw (D,
 default; freehand lines in a chosen color, 3 screen pixels wide at the zoom drawn, saved
 immediately into a drawing note so strokes persist even without text; typing a note attaches
 text to that drawing, and navigating, scrubbing, deciding, or closing keeps it saved), Pin

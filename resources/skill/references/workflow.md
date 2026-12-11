@@ -47,19 +47,44 @@ or create a new review. `newerVersions` on an entry tells you the item has moved
   user is in another review, PixelChat only offers it (`offered`) and leaves them where they
   are: say it is ready rather than opening it again.
 
-## Reviewing motion
+## Reviewing video and animation
 
-Present the sequence at its intended cadence as one playable review entry. Use `import_files`
-with an absolute path, check `failed`, then pass the returned item or revision ID to
-`review_create` or `review_update`. Use the reference role when the motion is context for
-another decision. GIF and animated WebP import directly. MP4 and WebM use FFmpeg on the
-PixelChat host to prepare a silent visual preview.
+Present videos, animations, and motion sequences directly in PixelChat at full resolution and
+intended cadence as playable review entries — including 1080p/4K renders and multi-minute
+clips. Do not pre-downscale, trim, convert videos into GIFs, or dump contact sheets into chat
+just to review them.
 
-Opening the clip starts playback. The reviewer can pause, scrub, or step one frame at a
-time. Starting a drawing, pin, or note pauses on the displayed frame. Clicking a saved frame
-note returns to it. Frame numbers in the viewer start at 1. In `review_get`, a root note's
-`frame` starts at 0, and `null` means the note applies to the version as a whole. Pass the
-saved `revisionId` and `frame` directly to `view_image` to inspect the feedback.
+- **Formats:** GIF and animated WebP import directly. MP4, WebM, and MOV use FFmpeg and
+  FFprobe on the PixelChat host; original bytes are always preserved untouched for export.
+  Native codecs stream directly with Range seeking and audio; non-native codecs (such as MOV,
+  HEVC, ProRes, 10-bit, or H.264 on Linux) are fast-transcoded to a WebM playback copy with
+  audio and alpha preserved.
+- **Importing and presenting:** Call `import_files` with an absolute path (pass `itemId` when
+  uploading a new pass/cut of an existing shot so versions stay in one lineage) and always
+  inspect `failed` in the result. If an import fails, report or fix the exact error rather than
+  silently skipping PixelChat. Pass the returned item or revision ID to `review_create` (which
+  opens and raises PixelChat automatically unless `open` is false) or `review_update` (then
+  call `ui_open` to bring the updated review up). If `review_create` returns `offered: true`
+  or `ui_open` returns `status: "offered"`, tell the user the review is ready in PixelChat
+  (naming its project and title) and that PixelChat showed an Open banner without leaving
+  their current review.
+- **Context and comparisons:** Use `entryNotes` to tell the reviewer what to check (for
+  example, specific timestamps or beats, pacing, audio sync, or what changed since the last
+  cut). Attach previous cuts, storyboards, style frames, or reference clips with
+  `referenceItemIds` / `referenceRevisionIds`.
+- **Viewer playback and frame notes:** Opening a clip starts playback automatically. Reviewers
+  can play/pause (`K` or `Space` tap), step one frame at a time (`‹`/`›` or `,`/`.`), scrub
+  along the timeline (with markers on frames that have open notes), adjust playback speed
+  (`0.25×`–`2×`), toggle audio mute/unmute when the clip has audio, and see both timecode and
+  1-based frame numbers. Starting a drawing, pin, or note pauses on the displayed frame and
+  attaches to it; clicking a saved frame note jumps straight back to that frame.
+- **Inspecting feedback:** Frame numbers shown in the viewer start at 1. In `review_get`,
+  a root note's `frame` is zero-based (`0` is Frame 1) or `null` when it applies to the clip
+  as a whole. For whole-clip notes in `note_add`, omit `frame` (do not pass `null`). In
+  `view_image`, pass the note's `revisionId` and integer `frame` when non-null (or omit
+  `frame` to inspect frame `0`) to see the exact annotated frame with drawings, pins, and
+  frame timestamp. When feedback concerns motion, timing, or transitions, inspect a few
+  neighboring frames around the noted frame too.
 
 ## Notes, drawings, and pins
 

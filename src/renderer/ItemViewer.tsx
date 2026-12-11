@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Decision, Item, ItemSummary, MaskShape, Note, Pin, ReviewEntry, ReviewMode, Revision, Stroke } from '../shared/types'
-import { useAnimation } from './useAnimation'
+import { formatDuration, formatTimecode } from '../shared/video'
+import { PLAYBACK_RATES, useAnimation } from './useAnimation'
 import { ConfirmDialog } from './Dialogs'
 import EditPanel from './EditPanel'
 import Icon from './Icon'
@@ -41,7 +42,11 @@ const provenanceLine = (revision: Revision) => {
   const { model, prompt } = revision.provenance as { model?: string; prompt?: string }
   return model ? `${model}${prompt ? ` · ${prompt.length > 70 ? `${prompt.slice(0, 70)}…` : prompt}` : ''}` : ''
 }
-const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+const isRange = (target: EventTarget | null) => target instanceof HTMLInputElement && target.type === 'range'
+const typing = (target: EventTarget | null) => target instanceof HTMLElement && (
+  target.isContentEditable || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
+  || (target.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button'].includes((target as HTMLInputElement).type))
+)
 
 /** Active auto-saved drawing session tied to one item revision (and frame). */
 interface SketchSession {
@@ -78,6 +83,7 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
   const [spaceHeld, setSpaceHeld] = useState(false)
   const [panning, setPanning] = useState(false)
   const pan = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
+  const spaceOrigin = useRef<{ active: boolean; panned: boolean }>({ active: false, panned: false })
   const composer = useRef<HTMLTextAreaElement>(null)
   // Focus requests wait for the notes panel, which mounts once the item loads.
   const [noteFocus, setNoteFocus] = useState(false)
@@ -179,7 +185,7 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
   useEffect(() => { detachSketch(); setDraft(null); setMask([]); setErasing(false); if (revision) setBrush(defaultBrush(revision)) }, [revision?.id, detachSketch])
 
   const addStroke = (stroke: Stroke) => {
-    if (!revision || (animation.enabled && animation.frame === undefined)) return
+    if (!revision || (animation.enabled && (animation.frame === undefined || animation.seeking))) return
     const frame = animation.enabled ? animation.frame : undefined
     const reviewId = entry && revision.id === entry.revisionId ? review?.id : undefined
     let session = sketchSession.current
@@ -300,6 +306,17 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
     try { await op('review_decide', { projectId, reviewId: review.id, decisions: [{ revisionId, decision }] }) }
     catch (error) { onError(error instanceof Error ? error.message : 'Could not record the decision.') }
   }
+  const togglePlayback = () => {
+    if (!animation.enabled || playbackLocked || animation.frame === undefined || !revision || revision.frames < 2) return
+    if (animation.playing) animation.pause()
+    else { detachSketch(); animation.play() }
+  }
+  const stepFrame = (delta: -1 | 1) => {
+    if (!animation.enabled || playbackLocked || animation.frame === undefined || !revision) return
+    const next = animation.scrubberFrame + delta
+    if (next < 0 || next >= revision.frames) return
+    detachSketch(); animation.seek(next)
+  }
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (typing(event.target) || event.altKey || document.querySelector('[aria-modal="true"]')) return
@@ -309,10 +326,16 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
         return
       }
       if (event.ctrlKey || event.metaKey) return
-      if (event.key === ' ') { event.preventDefault(); setSpaceHeld(true); return }
+      if (event.key === ' ') {
+        event.preventDefault()
+        if (!event.repeat) { spaceOrigin.current = { active: true, panned: false }; setSpaceHeld(true) }
+        return
+      }
       const actions: Record<string, () => void> = {
-        Escape: () => draft ? setDraft(null) : activeTool !== 'draw' ? setTool('draw') : onClose(), ArrowLeft: () => step(-1), ArrowRight: () => step(1),
+        Escape: () => draft ? setDraft(null) : activeTool !== 'draw' ? setTool('draw') : onClose(),
+        ...(!isRange(event.target) ? { ArrowLeft: () => step(-1), ArrowRight: () => step(1) } : {}),
         '0': () => setZoom('fit'), '1': () => zoomAt(1), '+': () => stepZoom(1), '=': () => stepZoom(1), '-': () => stepZoom(-1),
+        k: togglePlayback, ',': () => stepFrame(-1), '.': () => stepFrame(1),
         n: () => setNoteFocus(true), d: () => setTool('draw'), p: () => setTool('pin'), ...(canEdit ? { m: () => setTool('mask') } : {}),
         ...(canEdit && activeTool === 'mask' && revision ? { e: () => setErasing(value => !value), '[': () => setBrush(value => Math.max(1, Math.round(value / 1.25))), ']': () => setBrush(value => Math.min(maxBrush(revision), Math.max(value + 1, Math.round(value * 1.25)))) } : {}),
         ...(decidable && review && !review.completed ? { a: () => void decide('accepted'), u: () => void decide('unreviewed'), ...(review.mode === 'contest' ? {} : { c: () => void decide('needs_changes'), r: () => void decide('rejected') }) } : {}),
@@ -320,8 +343,17 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
       const action = actions[event.key.length === 1 ? event.key.toLowerCase() : event.key]
       if (action) { event.preventDefault(); action() }
     }
-    const release = (event: KeyboardEvent) => { if (event.key === ' ') setSpaceHeld(false) }
-    const blur = () => setSpaceHeld(false)
+    const release = (event: KeyboardEvent) => {
+      if (event.key !== ' ') return
+      const shouldToggle = spaceOrigin.current.active && !spaceOrigin.current.panned
+      spaceOrigin.current = { active: false, panned: false }
+      setSpaceHeld(false)
+      if (shouldToggle && !typing(event.target) && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault()
+        togglePlayback()
+      }
+    }
+    const blur = () => { spaceOrigin.current = { active: false, panned: false }; setSpaceHeld(false) }
     window.addEventListener('keydown', handle)
     window.addEventListener('keyup', release)
     window.addEventListener('blur', blur)
@@ -402,25 +434,44 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
           <span className="toolbar-hint">{hint}</span>
         </div>
         {animation.enabled && revision && <div className="playback-bar" aria-label="Animation playback">
-          <button className="secondary-button" disabled={animation.frame === undefined || playbackLocked} onClick={() => { if (animation.playing) animation.pause(); else { detachSketch(); animation.play() } }}>{animation.playing ? 'Pause' : 'Play'}</button>
-          <button className="text-button" aria-label="Previous frame" disabled={!animation.frame || playbackLocked} onClick={() => { detachSketch(); animation.seek(animation.frame! - 1) }}>‹</button>
-          <input type="range" aria-label="Review frame" min={0} max={revision.frames - 1} value={animation.frame ?? 0} disabled={animation.frame === undefined || playbackLocked} onChange={event => { detachSketch(); animation.seek(Number(event.target.value)) }} />
-          <button className="text-button" aria-label="Next frame" disabled={animation.frame === undefined || animation.frame >= revision.frames - 1 || playbackLocked} onClick={() => { detachSketch(); animation.seek(animation.frame! + 1) }}>›</button>
-          <span>Frame {animation.frame === undefined ? '…' : animation.frame + 1} / {revision.frames}</span>
+          <button className="secondary-button" disabled={animation.frame === undefined || playbackLocked || revision.frames < 2} onClick={togglePlayback} title={animation.playing ? 'Pause (K or Space)' : 'Play (K or Space)'}>{animation.playing ? 'Pause' : 'Play'}</button>
+          <button className="text-button" aria-label="Previous frame" title="Previous frame (,)" disabled={animation.frame === undefined || animation.scrubberFrame <= 0 || playbackLocked} onClick={() => stepFrame(-1)}>‹</button>
+          <div className="scrubber-wrap">
+            <input type="range" aria-label="Review frame" min={0} max={Math.max(0, revision.frames - 1)} value={animation.scrubberFrame} disabled={animation.frame === undefined || playbackLocked || revision.frames < 2} onChange={event => { detachSketch(); animation.seek(Number(event.target.value)) }} />
+            {item && revision.frames > 1 && [...new Set(item.notes.filter(note => !note.resolvedAt && note.revisionId === revision.id && note.frame !== null).map(note => note.frame!))].map(frameIndex => (
+              <span key={frameIndex} className="scrubber-mark" style={{ left: `${(frameIndex / (revision.frames - 1)) * 100}%` }} aria-hidden="true" />
+            ))}
+          </div>
+          <button className="text-button" aria-label="Next frame" title="Next frame (.)" disabled={animation.frame === undefined || animation.scrubberFrame >= revision.frames - 1 || playbackLocked} onClick={() => stepFrame(1)}>›</button>
+          <span className="playback-time" title={animation.fps ? `${+animation.fps.toFixed(2)} fps` : undefined}>
+            {animation.preparing ? 'Preparing playback…'
+              : animation.isVideo && animation.duration !== null && animation.currentTime !== null
+                ? `${formatTimecode(animation.currentTime)} / ${formatTimecode(animation.duration)} · Frame ${animation.frame === undefined ? '…' : animation.frame + 1} / ${revision.frames}`
+                : `Frame ${animation.frame === undefined ? '…' : animation.frame + 1} / ${revision.frames}`}
+          </span>
+          {revision.frames > 1 && <select className="playback-rate" aria-label="Playback speed" title="Playback speed" value={animation.rate} onChange={event => animation.setRate(Number(event.target.value))}>
+            {PLAYBACK_RATES.map(speed => <option key={speed} value={speed}>{speed}×</option>)}
+          </select>}
+          {animation.hasAudio && <button className="icon-button" aria-label={animation.muted ? 'Unmute audio' : 'Mute audio'} title={animation.muted ? 'Unmute audio' : 'Mute audio'} onClick={() => animation.setMuted(!animation.muted)}>
+            <Icon name={animation.muted ? 'volume-off' : 'volume'} />
+          </button>}
         </div>}
         <div ref={setStage} className={`viewer-stage backdrop-${preferences.backdrop}${spaceHeld || panning ? ' stage-pan' : ''}${panning ? ' stage-panning' : ''}`}
           onPointerDownCapture={event => {
             // Middle-drag, or Space+drag, pans instead of reaching the active tool.
             if (!stage || !(event.button === 1 || (event.button === 0 && spaceHeld))) return
             event.preventDefault(); event.stopPropagation()
+            if (spaceHeld) spaceOrigin.current.panned = true
             stage.setPointerCapture(event.pointerId)
             pan.current = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop }; setPanning(true)
           }}
           onPointerMove={event => { if (pan.current && stage) { stage.scrollLeft = pan.current.left - (event.clientX - pan.current.x); stage.scrollTop = pan.current.top - (event.clientY - pan.current.y) } }}
           onPointerUp={endPan} onPointerCancel={endPan} onMouseDown={event => { if (event.button === 1) event.preventDefault() }}>
           {revision && scale > 0 && <div onPointerDownCapture={() => animation.pause()} ref={canvas} className="viewer-canvas" style={{ width: revision.width * scale, height: revision.height * scale }}>
-            {animation.enabled ? <canvas ref={animation.setCanvas} aria-label={summary.name} className={preferences.pixelated ? 'pixelated' : ''} /> : <img key={revision.id} src={window.pixel.mediaUrl(`original/${revision.id}`)} alt={summary.name} draggable={false} className={preferences.pixelated ? 'pixelated' : ''} />}
-            {item && (!animation.enabled || animation.frame !== undefined) && <MarkLayer frame={animation.frame} revision={revision} revisions={item.revisions} notes={item.notes} tool={activeTool} scale={scale} draft={draft} sketch={sketch} sketchNoteId={sketchNoteId} mask={canEdit ? mask : []}
+            {animation.isVideo ? <video key={revision.id} ref={animation.setVideo} aria-label={summary.name} className={preferences.pixelated ? 'pixelated' : ''} />
+              : animation.enabled ? <canvas ref={animation.setCanvas} aria-label={summary.name} className={preferences.pixelated ? 'pixelated' : ''} />
+              : <img key={revision.id} src={window.pixel.mediaUrl(`original/${revision.id}`)} alt={summary.name} draggable={false} className={preferences.pixelated ? 'pixelated' : ''} />}
+            {item && (!animation.enabled || (animation.frame !== undefined && !animation.seeking)) && <MarkLayer frame={animation.frame} revision={revision} revisions={item.revisions} notes={item.notes} tool={activeTool} scale={scale} draft={draft} sketch={sketch} sketchNoteId={sketchNoteId} mask={canEdit ? mask : []}
               penColor={preferences.penColor} brush={brush} erasing={erasing} activeNoteId={activeNoteId}
               onDraft={pin => { setDraft(pin); setNoteFocus(true) }} onStroke={addStroke}
               onMask={shape => setMask(value => [...value, shape])} onActivate={activateNote} />}
@@ -433,7 +484,7 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
             <h3>Review note</h3>
             <p>{entry.note}</p>
           </section>}
-          <NotesPanel key={revision.id} ref={composer} frame={animation.enabled ? animation.frame : undefined} loadingFrame={animation.enabled && animation.frame === undefined} onCompose={animation.pause} projectId={projectId} item={item} revisionId={revision.id} reviewId={entry && revision.id === entry.revisionId ? review?.id : undefined} locked={review?.completed} draft={draft} sketch={sketch} sketchNoteId={sketchNoteId} activeNoteId={activeNoteId}
+          <NotesPanel key={revision.id} ref={composer} frame={animation.enabled ? animation.frame : undefined} frameTimestamp={animation.frameTimestamp} loadingFrame={animation.enabled && (animation.frame === undefined || animation.seeking)} onCompose={animation.pause} projectId={projectId} item={item} revisionId={revision.id} reviewId={entry && revision.id === entry.revisionId ? review?.id : undefined} locked={review?.completed} draft={draft} sketch={sketch} sketchNoteId={sketchNoteId} activeNoteId={activeNoteId}
             onClearDraft={() => setDraft(null)} onClearSketch={clearSketch} onFinishSketch={finishSketch} onDetachNote={id => { if (sketchSession.current?.noteId === id) detachSketch() }} onActivate={activateNote} onError={onError} />
           {canEdit && <EditPanel projectId={projectId} item={item} revision={revision} mask={mask} onPaintMask={() => setTool('mask')} onClearMask={() => setMask([])} onView={setViewingId} onError={onError} />}
           <section className="viewer-section">
@@ -466,7 +517,7 @@ export default function ItemViewer({ projectId, items, index, review, onIndex, o
             </button>}
             <dl className="facts">
               <dt>Size</dt><dd>{revision.width} × {revision.height}</dd>
-              <dt>Format</dt><dd>{revision.format.toUpperCase()}{revision.frames > 1 ? ` · ${revision.frames} frames` : ''} · {formatBytes(revision.bytes)}</dd>
+              <dt>Format</dt><dd>{revision.format.toUpperCase()}{revision.duration ? ` · ${formatDuration(revision.duration)}` : ''}{revision.fps ? ` · ${+revision.fps.toFixed(2)} fps` : ''}{revision.frames > 1 ? ` · ${revision.frames} frames` : ''}{revision.hasAudio ? ' · Audio' : ''} · {formatBytes(revision.bytes)}</dd>
               <dt>Alpha</dt><dd>{alphaLabel(revision)}</dd>
               <dt>SHA-256</dt><dd><code title={revision.sha256}>{revision.sha256.slice(0, 16)}…</code></dd>
               {item.sourceFile && <><dt>Source</dt><dd className="break"><code>{item.sourceFile}</code></dd></>}

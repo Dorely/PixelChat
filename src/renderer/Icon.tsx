@@ -8,7 +8,7 @@ const paths: Record<string, ReactNode> = {
   send: <path d="M21 3 L10.5 13.5 M21 3 L14.5 21 L10.5 13.5 L3 9.5 Z" />,
   stop: <rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor" stroke="none" />,
   download: <path d="M12 3.5 V15 M7.5 10.8 L12 15.3 L16.5 10.8 M4.5 20 H19.5" />,
-  import: <path d="M12 3.5 V13.5 M8 9.5 L12 13.5 L16 9.5 M4.5 14.5 V18 A1.5 1.5 0 0 0 6 19.5 H18 A1.5 1.5 0 0 0 19.5 18 V14.5" />,
+  import: <path d="M12 3.5 V13.5 M8 9.5 L12 13.5 L16.5 9.5 M4.5 14.5 V18 A1.5 1.5 0 0 0 6 19.5 H18 A1.5 1.5 0 0 0 19.5 18 V14.5" />,
   close: <path d="M6.5 6.5 L17.5 17.5 M17.5 6.5 L6.5 17.5" strokeWidth={2.2} />,
   x: <path d="M6.5 6.5 L17.5 17.5 M17.5 6.5 L6.5 17.5" strokeWidth={2.2} />,
   drag: <><circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none" /><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none" /><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none" /><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none" /><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none" /></>,
@@ -44,6 +44,8 @@ const paths: Record<string, ReactNode> = {
   'chevron-down': <path d="M6.5 9.5 L12 15 L17.5 9.5" />,
   panel: <><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M9.5 4.5 V19.5" /></>,
   folder: <path d="M3.5 6.5 A1.5 1.5 0 0 1 5 5 H9.5 L11.5 7 H19 A1.5 1.5 0 0 1 20.5 8.5 V17.5 A1.5 1.5 0 0 1 19 19 H5 A1.5 1.5 0 0 1 3.5 17.5 Z" />,
+  volume: <><path d="M4.5 9.5 H8.5 L13.5 5.5 V18.5 L8.5 14.5 H4.5 Z" /><path d="M16.8 8.8 A4.5 4.5 0 0 1 16.8 15.2 M19.3 6.3 A8 8 0 0 1 19.3 17.7" /></>,
+  'volume-off': <><path d="M4.5 9.5 H8.5 L13.5 5.5 V18.5 L8.5 14.5 H4.5 Z" /><path d="M16.5 9.5 L21 14 M21 9.5 L16.5 14" /></>,
 }
 
 export default function Icon({ name }: { name: string }) {

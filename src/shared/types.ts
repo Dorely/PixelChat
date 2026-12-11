@@ -6,15 +6,23 @@ export type TitleSource = 'auto' | 'user' | 'assistant';
 export interface Session { id: string; projectId: string; title: string; titleSource: TitleSource; createdAt: string; updatedAt: string }
 
 export type RevisionOrigin = 'imported' | 'generated' | 'edited';
-/** Immutable image bytes stored by PixelChat. Provenance records how they were made. */
+/** Probed video timing and stream facts stored in provenance. */
+export interface VideoMeta { fps: number; duration: number; hasAudio: boolean; codec: string; vfr?: boolean; startOffset?: number; streamIndex?: number; sarFilter?: string }
+/** Immutable media bytes stored by PixelChat. Provenance records how they were made. */
 export interface Revision {
   id: string; itemId: string; parentId: string | null; origin: RevisionOrigin;
-  sha256: string; bytes: number; width: number; height: number; format: 'png' | 'webp' | 'jpeg' | 'gif' | 'mp4' | 'webm';
-  /** Animation frames; 1 for a still image. Width and height are one frame's. */
+  sha256: string; bytes: number; width: number; height: number; format: 'png' | 'webp' | 'jpeg' | 'gif' | 'mp4' | 'webm' | 'mov';
+  /** Animation or video frames; 1 for a still image. Width and height are one frame's display size. */
   frames: number;
+  /** Video duration in seconds, when known. */
+  duration?: number;
+  /** Video frame rate, when known. */
+  fps?: number;
+  /** True when a video carries an audio stream. */
+  hasAudio?: boolean;
   hasAlpha: boolean; opaque: boolean; provenance: Record<string, unknown>; createdAt: string;
 }
-export type RevisionMeta = Pick<Revision, 'id' | 'origin' | 'width' | 'height' | 'frames' | 'format' | 'hasAlpha' | 'opaque' | 'createdAt'>;
+export type RevisionMeta = Pick<Revision, 'id' | 'origin' | 'width' | 'height' | 'frames' | 'duration' | 'fps' | 'hasAudio' | 'format' | 'hasAlpha' | 'opaque' | 'createdAt'>;
 /**
  * A lineage of immutable versions (revisions): one artwork as imported, regenerated, and edited.
  * Pending export when the selected version differs from the one on disk.

@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useId, useRef, useState } from 'react'
 import type { Item, MaskShape, NoteThread, Pin, Revision, Stroke } from '../shared/types'
 import { strokeBounds, strokeStart } from '../shared/marks'
+import { formatTimecode } from '../shared/video'
 import Icon from './Icon'
 import { ConfirmDialog } from './Dialogs'
 import { op } from './ops'
@@ -152,8 +153,8 @@ function ReplyBox({ onSubmit, onCancel }: { onSubmit: (body: string) => Promise<
   </div>
 }
 
-function Thread({ thread, pinNumber, revisionId, active, onActivate, onReply, onResolve, onDelete }: {
-  thread: NoteThread; pinNumber: number | null; revisionId: string; active: boolean; onActivate: () => void
+function Thread({ thread, pinNumber, revisionId, frameLabel, active, onActivate, onReply, onResolve, onDelete }: {
+  thread: NoteThread; pinNumber: number | null; revisionId: string; frameLabel: string | null; active: boolean; onActivate: () => void
   onReply: (body: string) => Promise<boolean>; onResolve: (resolved: boolean) => void; onDelete: (id: string) => void
 }) {
   const [replying, setReplying] = useState(false)
@@ -167,7 +168,7 @@ function Thread({ thread, pinNumber, revisionId, active, onActivate, onReply, on
       <small>{new Date(thread.createdAt).toLocaleString()}</small>
       {older && <span className="badge" title="Written on another version of this item than the one shown">Other version</span>}
     </header>
-    {thread.frame !== null && <button className="text-button" onClick={event => { event.stopPropagation(); onActivate() }}>Frame {thread.frame + 1}</button>}
+    {frameLabel && <button className="text-button" onClick={event => { event.stopPropagation(); onActivate() }}>{frameLabel}</button>}
     {thread.body ? <p>{thread.body}</p>
       : thread.sketch && <p className="note-drawing-only">Drawing · {thread.sketch.length} {thread.sketch.length === 1 ? 'line' : 'lines'}</p>}
     {thread.pin && pinNumber === null && <small className="quiet-text">Pinned {pinLabel(thread.pin)}</small>}
@@ -189,10 +190,10 @@ function Thread({ thread, pinNumber, revisionId, active, onActivate, onReply, on
 
 /** Item note threads with a composer. Notes target the viewed revision and, in a review, that review. */
 export const NotesPanel = forwardRef<HTMLTextAreaElement, {
-  frame?: number; loadingFrame: boolean; onCompose: () => void
+  frame?: number; frameTimestamp: (index: number) => number | null; loadingFrame: boolean; onCompose: () => void
   projectId: string; item: Item; revisionId: string; reviewId?: string; locked?: boolean; draft: Pin | null; sketch: Stroke[]; sketchNoteId: string | null; activeNoteId: string | null
   onClearDraft: () => void; onClearSketch: () => void; onFinishSketch: (body: string, pin: Pin | null) => Promise<boolean>; onDetachNote: (id: string) => void; onActivate: (id: string | null) => void; onError: (message: string) => void
-}>(function NotesPanel({ frame, loadingFrame, onCompose, projectId, item, revisionId, reviewId, locked, draft, sketch, sketchNoteId, activeNoteId, onClearDraft, onClearSketch, onFinishSketch, onDetachNote, onActivate, onError }, composer) {
+}>(function NotesPanel({ frame, frameTimestamp, loadingFrame, onCompose, projectId, item, revisionId, reviewId, locked, draft, sketch, sketchNoteId, activeNoteId, onClearDraft, onClearSketch, onFinishSketch, onDetachNote, onActivate, onError }, composer) {
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -215,7 +216,11 @@ export const NotesPanel = forwardRef<HTMLTextAreaElement, {
     }
     setBusy(false)
   }
-  const thread = (entry: NoteThread) => <Thread key={entry.id} thread={entry} revisionId={revisionId} pinNumber={pinned.includes(entry) ? pinned.indexOf(entry) + 1 : null} active={entry.id === activeNoteId}
+  const formatFrameLabel = (index: number, noteRevisionId: string) => {
+    const time = noteRevisionId === revisionId ? frameTimestamp(index) : null
+    return time !== null ? `Frame ${index + 1} · ${formatTimecode(time)}` : `Frame ${index + 1}`
+  }
+  const thread = (entry: NoteThread) => <Thread key={entry.id} thread={entry} revisionId={revisionId} frameLabel={entry.frame !== null ? formatFrameLabel(entry.frame, entry.revisionId) : null} pinNumber={pinned.includes(entry) ? pinned.indexOf(entry) + 1 : null} active={entry.id === activeNoteId}
     onActivate={() => onActivate(entry.id)}
     onReply={body => run(() => op('note_add', { projectId, itemId: item.id, parentId: entry.id, body }), 'Could not add the reply.')}
     onResolve={resolved => void run(() => op('note_update', { projectId, noteId: entry.id, resolved }), 'Could not update the note.').then(ok => { if (ok && resolved && entry.id === sketchNoteId) onDetachNote(entry.id) })}
@@ -229,7 +234,7 @@ export const NotesPanel = forwardRef<HTMLTextAreaElement, {
         placeholder={draft || sketch.length ? 'Describe what should change where you marked…' : 'Leave a note for the agent. Draw on the image to mark it up, or switch to Pin to mark a region.'}
         onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void add() } if (event.key === 'Escape') event.currentTarget.blur() }} />
       <div className="note-actions">
-        {frame !== undefined && <span className="badge">Frame {frame + 1}</span>}
+        {frame !== undefined && <span className="badge">{formatFrameLabel(frame, revisionId)}</span>}
         {draft && <span className="badge badge-accent pin-chip">Pin {pinLabel(draft)}<button onClick={onClearDraft} aria-label="Remove pin" title="Remove pin"><Icon name="x" /></button></span>}
         {sketch.length > 0 && <span className="badge badge-accent pin-chip" title="Drawn lines are saved automatically. Type a note to attach text to this drawing, or click Done to start a new one.">Drawing saved · {sketch.length} {sketch.length === 1 ? 'line' : 'lines'}<button onClick={onClearSketch} aria-label="Remove drawing" title="Delete drawing"><Icon name="x" /></button></span>}
         <button className="primary-button" onClick={() => void add()} disabled={busy || (!body.trim() && !sketch.length) || loadingFrame} title={finishingDrawing ? 'Finish this drawing so the next line starts a new note (Ctrl+Enter)' : 'Add note (Ctrl+Enter)'}>{finishingDrawing ? 'Done' : 'Add note'}</button>

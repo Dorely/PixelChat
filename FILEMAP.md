@@ -49,9 +49,9 @@ Map of authored project files. Generated output (`out/`, `release/`, `node_modul
 | --- | --- |
 | [src/main/index.ts](src/main/index.ts) | Electron lifecycle, hardened window and its remembered placement, fixed IPC command schemas, `pixel-media` protocol, bridge and browser-mode startup. |
 | [src/main/bridge.ts](src/main/bridge.ts) | Token-authenticated local bridge (named pipe or Unix socket) for the CLI, excluding in-app image-job operations. |
-| [src/main/view-image.ts](src/main/view-image.ts) | Renders a revision as a PNG for agent vision: backdrop, scaling, numbered note pins and drawings. |
+| [src/main/view-image.ts](src/main/view-image.ts) | Renders a revision (or exact video/animation frame via FFmpeg/sharp) as a PNG for agent vision: backdrop, scaling, numbered note pins and drawings. |
 | [src/main/store.ts](src/main/store.ts) | SQLite schema and repository for settings, projects, sessions, sources, items, revisions, reviews, notes, image jobs, and the activity log. |
-| [src/main/media.ts](src/main/media.ts) | Stores exact original bytes (plus provider originals of converted results) and WebP thumbnails per revision; prepares silent video playback copies with FFmpeg and reads frame facts with sharp. |
+| [src/main/media.ts](src/main/media.ts) | Stores exact original bytes (plus provider originals of converted results) and WebP thumbnails per revision; probes videos with FFprobe, extracts exact frames and fast WebM playback copies with FFmpeg when needed, and reads image/animation facts with sharp. |
 | [src/main/library.ts](src/main/library.ts) | Source folders, background scans and rescans, glob filters, loose-file imports, and conflict-checked export. |
 | [src/main/chat.ts](src/main/chat.ts) | Inline assistant turns: model requests, ledger-checked tool execution, image attachments, per-turn project context. |
 | [src/main/assistant.ts](src/main/assistant.ts) | Assistant instructions, tool schemas derived from the registry, and activity lines. |
@@ -83,6 +83,7 @@ Map of authored project files. Generated output (`out/`, `release/`, `node_modul
 | [src/shared/chat-models.ts](src/shared/chat-models.ts) | Built-in Codex chat models, efforts, context sizes, and direct-Gemini endpoint detection. |
 | [src/shared/image-models.ts](src/shared/image-models.ts) | Image model catalog (provider, qualities, alpha, mask support, input limits), size presets, and defaults. |
 | [src/shared/marks.ts](src/shared/marks.ts) | Bounds and start point of note drawings. |
+| [src/shared/video.ts](src/shared/video.ts) | Shared video format checks, provenance metadata extraction, exact frame/timecode mapping, and duration formatting. |
 | [src/shared/api.ts](src/shared/api.ts) | Builds the fixed renderer API over a transport (IPC or browser host). |
 | [src/shared/operation-catalog.ts](src/shared/operation-catalog.ts) | Operation schemas, descriptions, agent-bridge exclusions, and the JSON tool catalog the CLI and MCP serve. |
 | [src/shared/guidance.ts](src/shared/guidance.ts) | Embedded skill references, their hash, and topic selection. |
@@ -110,7 +111,7 @@ Map of authored project files. Generated output (`out/`, `release/`, `node_modul
 | [src/renderer/Dialogs.tsx](src/renderer/Dialogs.tsx) | Shared modal shell and destructive-action confirmation. |
 | [src/renderer/LibraryView.tsx](src/renderer/LibraryView.tsx) | Library grid with search and filters, source management, and add-folder dialog. |
 | [src/renderer/ItemCard.tsx](src/renderer/ItemCard.tsx) | Grid card and thumbnail shared by Library and review boards; review note previews, decision labels, and in-card review decisions. |
-| [src/renderer/useAnimation.ts](src/renderer/useAnimation.ts) | Decodes, plays, and seeks exact review frames on the viewer canvas. |
+| [src/renderer/useAnimation.ts](src/renderer/useAnimation.ts) | Drives native video playback (with Range streaming, speed, audio, and codec fallback) and ImageDecoder canvas playback with exact frame seeking. |
 | [src/renderer/ItemViewer.tsx](src/renderer/ItemViewer.tsx) | Item inspection (opens at Fit): Ctrl+wheel zoom at the cursor, panning, default Draw (auto-saved) and Pin tools (plus Mask and edits in Library only), backdrops, per-item review notes, versions, notes, export, and keyboard decisions on a review entry's version. |
 | [src/renderer/EditPanel.tsx](src/renderer/EditPanel.tsx) | Viewer edit prompt, model options, mask status, open-notes insertion, and the item's job list. |
 | [src/renderer/SettingsDialog.tsx](src/renderer/SettingsDialog.tsx) | Codex sign-in, Gemini key, chat model, and agent settings; provider-readiness context. |
